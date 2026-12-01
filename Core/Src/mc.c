@@ -2415,7 +2415,7 @@ static void cal_accum(uint32_t u, uint32_t i, int32_t w)
 #define CAL_K_MONO_PCT  10         /* допустимый спад k к соседней точке, % */
 
 static const uint16_t calx_i_ma[CAL_NPTS] =
-  { 600u, 900u, 1200u, 1700u, 2200u, 1050u, 1900u };
+  { 600u, 900u, 1200u, 1500u, 1800u, 1050u, 1650u };
 
 typedef enum
 {
@@ -2457,6 +2457,7 @@ volatile uint8_t mc_cal_start_req = 0u;
 volatile uint8_t mc_cal_abort_req = 0u;
 volatile uint8_t mc_cal_save_req  = 0u;
 volatile uint8_t mc_cal_dump_req  = 0u;
+static volatile uint8_t calx_stop_seen = 0u;  /* выход пропадал между шагами */
 
 static float est_kphi(float i);
 
@@ -2612,6 +2613,7 @@ static void calx_step(void)
     mc_cal_abort_req = 0u;
     calx_state = CALX_OFF;
     calx_clear();
+    calx_stop_seen = 0u;
     return;
   }
   if (mc_cal_start_req)
@@ -2622,6 +2624,14 @@ static void calx_step(void)
       calx_clear();
       calx_state = CALX_CHECK;
       calx_t0 = HAL_GetTick();
+      calx_stop_seen = 0u;
+      calx_last_seq = cal_seq;   /* начинать только с нового окна */
+      cal_n = 0u;                /* прежнее частичное окно не в счёт */
+    }
+    else if (calx_state == CALX_OFF)
+    {
+      calx_fail = 6u;            /* старт отклонён: инвертор/авария */
+      calx_state = CALX_FAIL;
     }
   }
   if (mc_cal_save_req)
@@ -2635,7 +2645,7 @@ static void calx_step(void)
      точки после аварии всё равно негодные. */
   if ((calx_state == CALX_WAIT || calx_state == CALX_COLLECT ||
        calx_state == CALX_HOLD) &&
-      (!mc_inverter_on || mc_trip != TRIP_NONE))
+      (!mc_inverter_on || mc_trip != TRIP_NONE || calx_stop_seen))
   {
     calx_fail = 1u;
     calx_state = CALX_FAIL;
@@ -2657,7 +2667,7 @@ static void calx_step(void)
   {
     case CALX_CHECK:
       if ((HAL_GetTick() - calx_t0) > CAL_TMO_MS) { calx_fail = 3u; calx_state = CALX_FAIL; break; }
-      if (!mc_inverter_on || mc_trip != TRIP_NONE) { calx_state = CALX_FAIL; break; }
+      if (!mc_inverter_on || mc_trip != TRIP_NONE) { calx_fail = 1u; calx_state = CALX_FAIL; break; }
       if (spd_src != 0u) { calx_state = CALX_FAIL; break; }  /* нужен энкодер */
       if (mc_rpm_enc < 500) break;                           /* ждём оборотов */
       calx_state = CALX_WAIT;
@@ -2735,6 +2745,7 @@ static void calx_step(void)
         {
           calx_hwins = 0u;
           calx_hsum = 0u;
+          calx_hmax[calx_idx - CAL_NFIT] = 0u;   /* максимум — только по серии */
           break;
         }
         {
@@ -2762,23 +2773,6 @@ static void calx_step(void)
                          calx_hmax[0]   <= CAL_ERR_MAX_PM &&
                          calx_hmax[1]   <= CAL_ERR_MAX_PM) ? 1u : 0u;
             if (!calx_pass) calx_fail = 5u;
-            if (calx_pass) calx_use_model();
-            calx_state = calx_pass ? CALX_DONE : CALX_FAIL;
-          }
-        }
-        if (calx_hwins >= CAL_WINS)
-        {
-          calx_err_pm[calx_idx - CAL_NFIT] = (uint8_t)(calx_hsum / CAL_WINS);
-          calx_hwins = 0u;
-          calx_hsum = 0u;
-          calx_idx++;
-          calx_t0 = HAL_GetTick();
-          if (calx_idx >= CAL_NPTS)
-          {
-            calx_pass = (calx_err_pm[0] <= CAL_ERR_MAX_PM &&
-                         calx_err_pm[1] <= CAL_ERR_MAX_PM) ? 1u : 0u;
-            /* В контур новая таблица попадает только после обеих контрольных
-               точек; при провале остаётся прежняя (заводская или сохранённая). */
             if (calx_pass) calx_use_model();
             calx_state = calx_pass ? CALX_DONE : CALX_FAIL;
           }
@@ -3265,6 +3259,7 @@ void mc_task(void)
      подряд в цикле, пока буфер снова не освободится. */
   while (half_ready || full_ready)
   {
+    if (!mc_inverter_on) calx_stop_seen = 1u;   /* выход пропадал между шагами */
     const volatile uint16_t *blk;
     if (half_ready)      { half_ready = 0; blk = &mc_adc_buf[0]; }
     else                 { full_ready = 0; blk = &mc_adc_buf[ADC_BUF_LEN / 2]; }

@@ -163,7 +163,7 @@ void mc_cmd_parse(const uint8_t *buf, uint32_t len)
 
   /* UVxxx — напряжение сети для пересчёта напряжения на двигателе */
   if (match(buf, len, "UV", 2) && parse_u32(buf, len, 2, &v))
-  { if (v >= 100 && v <= 300) line_voltage = (uint32_t)v; return; }
+  { if (mc_cal_busy()) return; if (v >= 100 && v <= 300) line_voltage = (uint32_t)v; return; }
 
   /* RVxxx — виртуальный задатчик оборотов. Границы — рабочий диапазон
      RL..RH, а не потолок железа: задание вне него прошивка молча
@@ -274,7 +274,7 @@ void mc_cmd_parse(const uint8_t *buf, uint32_t len)
   /* CLxxxx — предел тока в отсчётах АЦП (834 = 1.00 А, шунт 0.082 Ом).
      НОВОЕ: без этой команды шунт и лимит менялись только перепрошивкой. */
   if (match(buf, len, "CL", 2) && parse_u32(buf, len, 2, &v))
-  { if (v >= 50 && v <= 3000) current_limit_set = (uint32_t)v; return; }
+  { if (mc_cal_busy()) return; if (v >= 50 && v <= 3000) current_limit_set = (uint32_t)v; return; }
 
   /* DLxx — предел скважности ШИМ в процентах, 0..90 (0 = не ограничено).
      Это потолок, выше которого контур не поднимет ШИМ ни при каких
@@ -282,13 +282,13 @@ void mc_cmd_parse(const uint8_t *buf, uint32_t len)
      регулятор упрётся в этот предел, и мотор не разгонится выше скорости,
      соответствующей этой скважности. Хранится во Flash вместе с настройками. */
   if (match(buf, len, "DL", 2) && parse_u32(buf, len, 2, &v))
-  { if (v <= 90) duty_lim_pct = (uint8_t)v; return; }
+  { if (mc_cal_busy()) return; if (v <= 90) duty_lim_pct = (uint8_t)v; return; }
 
   /* CNxxx — пол току (отсчёты АЦП, 5..current_limit_set). Абсолютный минимум,
      до которого PA3 опускает порог. В отличие от CL — не процент, а отсчёты:
      иначе пол разъезжался при каждой смене предела. */
   if (match(buf, len, "CN", 2) && parse_u32(buf, len, 2, &v))
-  { if (v >= 5 && v <= (int32_t)current_limit_set) cl_min_abs = (uint32_t)v; return; }
+  { if (mc_cal_busy()) return; if (v >= 5 && v <= (int32_t)current_limit_set) cl_min_abs = (uint32_t)v; return; }
 
   /* ================= ТАБЛИЦА АДАПТИВНЫХ КОЭФФИЦИЕНТОВ =================
      ZD          — выдать таблицу на ПК
