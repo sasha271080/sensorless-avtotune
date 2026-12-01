@@ -421,6 +421,7 @@ volatile uint32_t mc_peak     = 0;
 volatile uint32_t mc_pot_raw  = 0;
 volatile uint32_t mc_inverter_on = 0;
 volatile mc_trip_t mc_trip    = TRIP_NONE;
+static volatile uint8_t calx_trip_seen = 0u;  /* авария была между шагами калибровки */
 
 volatile int32_t pid_kp = 300, pid_ki = 110, pid_kd = 260;
 /* Ручные коэффициенты живут ОТДЕЛЬНО от pid_kp/ki/kd.
@@ -1472,6 +1473,7 @@ static void trip_set(mc_trip_t t)
   if (mc_trip == TRIP_NONE || t == TRIP_PEAK)
   {
     mc_trip = t;
+  calx_trip_seen = 1u;   /* защёлка: RS не должен скрыть аварию от калибровки */
     trip_time_ms = HAL_GetTick();
   }
   mc_duty = 0;
@@ -2304,7 +2306,7 @@ static void button_task(void)
 /* ==========================================================================
  *  ТЕЛЕМЕТРИЯ — формат кадров сохранён, ПК-софт менять не нужно
  * ========================================================================== */
-static char zbuf[256];
+static char zbuf[384];   /* отчёт AR и дамп зон: 256 было впритык */
 
 static uint8_t zone_try = 0;   /* сколько тиков уже пытались отдать таблицу зон */
 
@@ -2624,6 +2626,7 @@ static void calx_step(void)
     calx_state = CALX_OFF;
     calx_clear();
     calx_stop_seen = 0u;
+    calx_trip_seen = 0u;
     return;
   }
   if (mc_cal_start_req)
@@ -2636,9 +2639,9 @@ static void calx_step(void)
         calx_fail = 6u;          /* старт отклонён: инвертор/авария */
         calx_state = CALX_FAIL;
       }
-      else if (current_prot_mode == 2u || current_prot_mode == 3u)
+      else if (current_prot_mode != 0u)
       {
-        calx_fail = 7u;          /* тест/тяга: защиты ослаблены */
+        calx_fail = 7u;          /* калибровка только в рабочем режиме 0 */
         calx_state = CALX_FAIL;
       }
       else
@@ -2647,6 +2650,7 @@ static void calx_step(void)
         calx_state = CALX_CHECK;
         calx_t0 = HAL_GetTick();
         calx_stop_seen = 0u;
+        calx_trip_seen = 0u;
         calx_last_seq = cal_seq;   /* начинать только с нового окна */
         cal_n = 0u;                /* прежнее частичное окно не в счёт */
       }
@@ -2663,7 +2667,7 @@ static void calx_step(void)
      точки после аварии всё равно негодные. */
   if ((calx_state == CALX_WAIT || calx_state == CALX_COLLECT ||
        calx_state == CALX_HOLD) &&
-      (!mc_inverter_on || mc_trip != TRIP_NONE || calx_stop_seen))
+      (!mc_inverter_on || mc_trip != TRIP_NONE || calx_stop_seen || calx_trip_seen))
   {
     calx_fail = 1u;
     calx_state = CALX_FAIL;
@@ -2685,7 +2689,7 @@ static void calx_step(void)
   {
     case CALX_CHECK:
       if ((HAL_GetTick() - calx_t0) > CAL_TMO_MS) { calx_fail = 3u; calx_state = CALX_FAIL; break; }
-      if (!mc_inverter_on || mc_trip != TRIP_NONE || calx_stop_seen)
+      if (!mc_inverter_on || mc_trip != TRIP_NONE || calx_stop_seen || calx_trip_seen)
       { calx_fail = 1u; calx_state = CALX_FAIL; break; }
       if (spd_src != 0u) { calx_fail = 2u; calx_state = CALX_FAIL; break; }  /* нужен энкодер */
       if (mc_rpm_enc < 500) break;                           /* ждём оборотов */

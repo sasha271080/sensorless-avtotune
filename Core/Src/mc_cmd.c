@@ -114,7 +114,7 @@ void mc_cmd_parse(const uint8_t *buf, uint32_t len)
 
   /* RS — снять защёлку защиты (пик / I^2t / энкодер / разгон).
      НОВОЕ: раньше эти состояния снимались только сбросом питания. */
-  if (match(buf, len, "RS", 2)) { mc_trip_reset(); return; }
+  if (match(buf, len, "RS", 2)) { if (!mc_cal_busy()) mc_trip_reset(); return; }
 
   /* CF — полный сброс настроек к заводским: стереть Flash-конфиг.
      Выполняется в главном цикле (стирание страницы долгое). */
@@ -137,18 +137,18 @@ void mc_cmd_parse(const uint8_t *buf, uint32_t len)
   if (match(buf, len, "ME", 2) && len >= 3) { if (!mc_cal_busy()) max_enable     = (buf[2] == '1'); return; }
   if (match(buf, len, "HW", 2) && len >= 3) { if (!mc_cal_busy()) hw_enable      = (buf[2] == '1'); return; }
   /* ADxxx — задержка авторазблокировки после старта, мс (0 = только UL1) */
-  if (match(buf, len, "AD", 2) && parse_u32(buf, len, 2, &v)) { if (v >= 0 && v <= 60000) arm_delay_ms = (uint32_t)v; return; }
+  if (match(buf, len, "AD", 2) && parse_u32(buf, len, 2, &v)) { if (mc_cal_busy()) return; if (v >= 0 && v <= 60000) arm_delay_ms = (uint32_t)v; return; }
 
   /* EWxxx — окно усреднения периода энкодера, мкс: 1000..60000.
      60000 — прежние ~60 мс (полный оборот на высоких оборотах),
      6000  — один-два периода, минимальная задержка измерения. */
   if (match(buf, len, "EW", 2) && parse_u32(buf, len, 2, &v))
-  { if (v >= 1000 && v <= 60000) enc_win_us = (uint32_t)v; return; }
+  { if (mc_cal_busy()) return; if (v >= 1000 && v <= 60000) enc_win_us = (uint32_t)v; return; }
   if (match(buf, len, "TL", 2) && len >= 3) { if (!mc_cal_busy()) torque_limit = (buf[2] == '1'); return; }
 
   /* BTxxx — длительность форсажа при набросе нагрузки, мс (0=выкл, 100..5000) */
   if (match(buf, len, "BT", 2) && parse_u32(buf, len, 2, &v))
-  { if (v == 0 || (v >= 100 && v <= 5000)) boost_time_ms = (uint32_t)v; return; }
+  { if (mc_cal_busy()) return; if (v == 0 || (v >= 100 && v <= 5000)) boost_time_ms = (uint32_t)v; return; }
 
   /* SSxxx — «цифровой конденсатор»: скорость нарастания ШИМ */
   if (match(buf, len, "SS", 2) && parse_u32(buf, len, 2, &v))
@@ -204,12 +204,13 @@ void mc_cmd_parse(const uint8_t *buf, uint32_t len)
      Действует только в разомкнутом режиме. */
   if (match(buf, len, "OP", 2) && parse_u32(buf, len, 2, &v))
   {
+    if (mc_cal_busy()) return;
     if (v >= 0 && v <= PWM_MAX) { ol_duty = (uint32_t)v; ol_pot = 0; }
     return;
   }
 
   /* OT1 / OT0 — отдать задание ШИМ потенциометру или вернуть терминалу */
-  if (match(buf, len, "OT", 2) && len >= 3) { ol_pot = (buf[2] == '1'); return; }
+  if (match(buf, len, "OT", 2) && len >= 3) { if (mc_cal_busy()) return; ol_pot = (buf[2] == '1'); return; }
 
   /* ================== ТЯГОВЫЙ РЕЖИМ ==================
      TQ1/TQ0 — включить/выключить управление моментом.
@@ -256,23 +257,23 @@ void mc_cmd_parse(const uint8_t *buf, uint32_t len)
   { if (v >= 0 && v <= 1000) tq_floor = (uint32_t)v; return; }
 
   if (match(buf, len, "TS", 2) && parse_u32(buf, len, 2, &v))
-  { if (v >= 0 && v <= 600000) tq_hold_ms = (uint32_t)v; return; }
+  { if (mc_cal_busy()) return; if (v >= 0 && v <= 600000) tq_hold_ms = (uint32_t)v; return; }
 
   /* CPxxx / CIxxx — контур ТОКА. */
   if (match(buf, len, "CP", 2) && parse_u32(buf, len, 2, &v))
-  { if (v > 0 && v <= 5000) ci_kp = v; return; }
+  { if (mc_cal_busy()) return; if (v > 0 && v <= 5000) ci_kp = v; return; }
 
   if (match(buf, len, "CI", 2) && parse_u32(buf, len, 2, &v))
-  { if (v >= 0 && v <= 5000) ci_ki = v; return; }
+  { if (mc_cal_busy()) return; if (v >= 0 && v <= 5000) ci_ki = v; return; }
 
   /* NC1/NC0 — нелинейный (быстрый) коэффициент контура тока.
      NTnn — порог ошибки в процентах от уставки (1..100),
      NMnn — множитель в десятых (10..50, то есть ×1.0..×5.0). */
-  if (match(buf, len, "NC", 2) && len >= 3) { nc_en = (buf[2] == '1'); return; }
+  if (match(buf, len, "NC", 2) && len >= 3) { if (mc_cal_busy()) return; nc_en = (buf[2] == '1'); return; }
   if (match(buf, len, "NT", 2) && parse_u32(buf, len, 2, &v))
-  { if (v >= 1 && v <= 100) nc_thr = (uint32_t)v; return; }
+  { if (mc_cal_busy()) return; if (v >= 1 && v <= 100) nc_thr = (uint32_t)v; return; }
   if (match(buf, len, "NM", 2) && parse_u32(buf, len, 2, &v))
-  { if (v >= 10 && v <= 50) nc_mul = (uint32_t)v; return; }
+  { if (mc_cal_busy()) return; if (v >= 10 && v <= 50) nc_mul = (uint32_t)v; return; }
 
   /* CLxxxx — предел тока в отсчётах АЦП (834 = 1.00 А, шунт 0.082 Ом).
      НОВОЕ: без этой команды шунт и лимит менялись только перепрошивкой. */
@@ -317,10 +318,11 @@ void mc_cmd_parse(const uint8_t *buf, uint32_t len)
     else                           mc_trace_dump_req = 1;
     return;
   }
-  if (match(buf, len, "ZR", 2)) { mc_zones_default(); return; }
+  if (match(buf, len, "ZR", 2)) { if (!mc_cal_busy()) mc_zones_default(); return; }
 
   if (buf[0] == 'Z' && len >= 4 && buf[1] >= '0' && buf[1] <= '9')
   {
+    if (mc_cal_busy()) return;
     uint32_t n = (uint32_t)(buf[1] - '0');
     if (n >= ZONES_N) return;
     if (!parse_u32(buf, len, 3, &v)) return;
@@ -341,19 +343,20 @@ void mc_cmd_parse(const uint8_t *buf, uint32_t len)
   /* FR<n> — сдвиг фильтра оборотов (1..4), FD<n> — сдвиг фильтра D (1..4),
      SL<n> — делитель контура скорости (1..32). Настройка на живом моторе. */
   if (match(buf, len, "FR", 2) && parse_u32(buf, len, 2, &v))
-  { if (v >= 1 && v <= 4) rpm_filt_shift = (uint32_t)v; return; }
+  { if (mc_cal_busy()) return; if (v >= 1 && v <= 4) rpm_filt_shift = (uint32_t)v; return; }
 
   if (match(buf, len, "FD", 2) && parse_u32(buf, len, 2, &v))
-  { if (v >= 1 && v <= 4) derr_filt_shift = (uint32_t)v; return; }
+  { if (mc_cal_busy()) return; if (v >= 1 && v <= 4) derr_filt_shift = (uint32_t)v; return; }
 
   /* SL1..SL32: заводское значение speed_loop_div = 16, поэтому прежний
      потолок 8 не давал вернуть его обратно после первой же команды SL. */
   if (match(buf, len, "SL", 2) && parse_u32(buf, len, 2, &v))
-  { if (v >= 1 && v <= 32) speed_loop_div = (uint32_t)v; return; }
+  { if (mc_cal_busy()) return; if (v >= 1 && v <= 32) speed_loop_div = (uint32_t)v; return; }
 
   /* KPxxx / KIxxx / KDxxx — контур СКОРОСТИ */
   if (buf[0] == 'K' && len >= 3 && parse_u32(buf, len, 2, &v))
   {
+    if (mc_cal_busy()) return;
     if (v < 0 || v > 5000) return;
     if      (buf[1] == 'P') kp_user = v;
     else if (buf[1] == 'I') ki_user = v;
