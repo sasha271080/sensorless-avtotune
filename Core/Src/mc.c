@@ -2398,7 +2398,7 @@ static void cal_accum(uint32_t u, uint32_t i, int32_t w)
       {
         uint32_t du = (cal_u > cal_u_prev) ? (cal_u - cal_u_prev) : (cal_u_prev - cal_u);
         uint32_t di = (cal_i > cal_i_prev) ? (cal_i - cal_i_prev) : (cal_i_prev - cal_i);
-        if (du > 2u || di > 60u) { cal_drift = 1u; st = 0u; }  /* U>2 В, I>60 отсч. */
+        if (du > 3u || di > 150u) { cal_drift = 1u; st = 0u; }  /* U>3 В, I>150 отсч. */
       }
       cal_u_prev = cal_u;
       cal_i_prev = cal_i;
@@ -2427,7 +2427,7 @@ static void cal_accum(uint32_t u, uint32_t i, int32_t w)
 #define CAL_NHOLD       2u
 #define CAL_NPTS        (CAL_NFIT + CAL_NHOLD)
 #define CAL_WINS        3u
-#define CAL_I_TOL_MA    60
+#define CAL_I_TOL_MA    100
 #define CAL_ERR_MAX_PM  100
 #define CAL_TMO_MS      60000u     /* таймаут точки: оператор не успел */
 #define CAL_K_MIN_UV    3000       /* правдоподобные пределы k, мкВ/(об/мин) */
@@ -2792,7 +2792,7 @@ static void calx_step(void)
         /* Скорость между окнами серии не должна уползать: оператор мог
            тронуть ручку. Дрейф больше 30 об/мин — начинаем серию заново. */
         if (calx_wins == 0u) calx_w0 = w;
-        else if (w > calx_w0 + 30.0f || w < calx_w0 - 30.0f)
+        else if (w > calx_w0 + 50.0f || w < calx_w0 - 50.0f)
         {
           calx_wins = 0u;
           calx_se = 0.0f;
@@ -2866,7 +2866,7 @@ static void calx_step(void)
         }
         /* Контрольные окна — та же проверка дрейфа скорости. */
         if (calx_hwins == 0u) calx_hw0 = w;
-        else if (w > calx_hw0 + 30.0f || w < calx_hw0 - 30.0f)
+        else if (w > calx_hw0 + 50.0f || w < calx_hw0 - 50.0f)
         {
           calx_hwins = 0u;
           calx_hsum = 0u;
