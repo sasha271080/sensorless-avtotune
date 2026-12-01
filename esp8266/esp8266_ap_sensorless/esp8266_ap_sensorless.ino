@@ -1192,7 +1192,7 @@ $('rvGo').onclick=function(){ rvSend($('rv').value); };
 $('rvMode').onclick=function(){ rvSend($('rv').value); };
     if($('calAt'))$('calAt').onclick=function(){cmd('AT');};
     if($('calAx'))$('calAx').onclick=function(){cmd('AX');};
-    if($('calAs'))$('calAs').onclick=function(){cmd('AS');};
+    if($('calAs'))$('calAs').onclick=function(){ if(st&&st.on){ $('calOut').textContent='AS: сначала остановите мотор'; return; } cmd('AS'); };
     if($('calRep'))$('calRep').onclick=async function(){ $('calOut').textContent='…'; if(!(await cmd('AR'))){ $('calOut').textContent='AR: нет связи'; return; } var t0=Date.now(); while(Date.now()-t0<3000){ await new Promise(function(rr){setTimeout(rr,150);}); try{ var rc=await fetch('/api/cal',{cache:'no-store'}); var ag=Number(rc.headers.get('X-Cal-Age')); var tx=await rc.text(); if(rc.ok && tx!=='{}' && tx.length>2 && Number.isFinite(ag) && ag<=3000){ $('calOut').textContent=tx; return; } }catch(e){} } $('calOut').textContent='нет свежего отчёта'; };
 /* Пока палец на ползунке и 2,5 с после, кадр его не перебивает —
    иначе значение откатывалось к потенциометру, и «Задать» отправлял

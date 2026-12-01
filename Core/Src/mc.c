@@ -2643,8 +2643,8 @@ static void calx_step(void)
   if (mc_cal_start_req)
   {
     mc_cal_start_req = 0u;
-    if (calx_state == CALX_OFF)
-    {
+    if (calx_state == CALX_OFF || calx_state == CALX_DONE || calx_state == CALX_FAIL)
+    {   /* повтор после PASS/FAIL: AX не обязателен, защёлка аварии проверится ниже */
       if (!mc_inverter_on || mc_trip != TRIP_NONE || calx_trip_seen)
       {
         calx_fail = 6u;          /* старт отклонён: инвертор/авария в окне запроса */
