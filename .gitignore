@@ -1,4 +1,4 @@
-﻿# --- сборка CubeIDE ---
+# --- сборка CubeIDE ---
 Debug/
 Release/
 *.o
@@ -24,3 +24,5 @@ __pycache__/
 Thumbs.db
 desktop.ini
 .DS_Store
+# локальная прошивочная копия с паролем сети
+esp8266/esp8266_ap_sensorless_flash/
