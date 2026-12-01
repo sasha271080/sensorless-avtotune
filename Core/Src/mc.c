@@ -2623,10 +2623,12 @@ static void calx_step(void)
   switch (calx_state)
   {
     case CALX_CHECK:
+      if ((HAL_GetTick() - calx_t0) > CAL_TMO_MS) { calx_state = CALX_FAIL; break; }
       if (!mc_inverter_on || mc_trip != TRIP_NONE) { calx_state = CALX_FAIL; break; }
       if (spd_src != 0u) { calx_state = CALX_FAIL; break; }  /* нужен энкодер */
       if (mc_rpm_enc < 500) break;                           /* ждём оборотов */
       calx_state = CALX_WAIT;
+      calx_t0 = HAL_GetTick();
       break;
 
     case CALX_WAIT:
