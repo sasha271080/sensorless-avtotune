@@ -1665,6 +1665,7 @@ static uint16_t hw_cnt = 0;
 
 void mc_hw_trip(void)
 {
+  calx_trip_seen = 1u;   /* любое событие BKIN валит калибровку */
   hw_cnt++;
 
   /* Аппаратная защита выключена командой HW0: срыв игнорируем — ключ уже
@@ -1690,8 +1691,7 @@ void mc_hw_trip(void)
      TRIP_PEAK/TRIP_THERMAL, а следом компаратор, в логе должен остаться
      первый (более информативный для подбора порогов) код. Аппаратный
      срыв пишется только когда аварий не было. */
-if (mc_trip == TRIP_NONE) { mc_trip = TRIP_HW; trip_time_ms = HAL_GetTick(); }
-  calx_trip_seen = 1u;   /* аппаратный срыв тоже валит калибровку */
+  if (mc_trip == TRIP_NONE) { mc_trip = TRIP_HW; trip_time_ms = HAL_GetTick(); }
   mc_inverter_on = 0;
   mc_duty    = 0;
   ci_integral_fx = 0;
@@ -2440,6 +2440,8 @@ static calx_state_t calx_state = CALX_OFF;
 static uint8_t  calx_idx = 0u;
 static uint8_t  calx_wins = 0u;
 static float    calx_se = 0.0f, calx_sw = 0.0f;
+static float    calx_w0 = 0.0f;        /* скорость первого окна серии */
+static float    calx_hw0 = 0.0f;       /* то же для контрольных окон */
 static int32_t  calx_k_uv[CAL_NPTS];
 static uint8_t  calx_pass = 0u;
 static uint8_t  calx_err_pm[CAL_NHOLD];
@@ -2447,13 +2449,17 @@ static uint8_t  calx_model_ok = 0u;
 static uint16_t calx_mi[CAL_NFIT];
 static float    calx_mk[CAL_NFIT];
 static uint8_t  calx_dump_try = 0u;
+static uint8_t  calx_rep_over = 0u;     /* сколько отчётов не влезло */
 static uint32_t calx_last_seq = 0u;    /* последнее обработанное окно cal_accum */
 static uint32_t calx_t0 = 0u;          /* начало текущей точки, мс */
 static uint8_t  calx_hwins = 0u;       /* принятых окон контрольной точки */
 static uint32_t calx_hsum = 0u;        /* сумма ошибок контрольной, промилле */
 static uint8_t  calx_hmax[CAL_NHOLD];  /* максимум ошибки контрольной, промилле */
 static uint8_t  calx_fail = 0u;        /* причина FAIL: 1 авария, 2 режим,
-                                          3 таймаут, 4 fit, 5 holdout */
+                                          3 таймаут, 4 fit, 5 holdout,
+                                          6 отказ старта, 7 режим защиты,
+                                          8 изменение защит */
+static uint8_t  calx_snap[4];          /* thermal/max/hw/torque на старте */
 static uint8_t  calx_save_ok = 0u;     /* результат последнего AS */
 
 volatile uint8_t mc_cal_start_req = 0u;
@@ -2584,16 +2590,16 @@ static void calx_report(void)
                     ? (CAL_TMO_MS - (now - calx_t0)) : 0u;
   int n = snprintf(zbuf, sizeof(zbuf),
     "{\"cal\":{\"st\":%u,\"pt\":%u,\"target_ma\":%lu,\"pass\":%u,\"why\":%u,"
-    "\"left_ms\":%lu,\"sok\":%u,\"k\":[",
+    "\"left_ms\":%lu,\"sok\":%u,\"rov\":%u,\"k\":[",
     (unsigned)calx_state, (unsigned)calx_idx, (unsigned long)tgt,
     (unsigned)calx_pass, (unsigned)calx_fail, (unsigned long)left,
-    (unsigned)calx_save_ok);
-  if (n < 0 || n >= (int)sizeof(zbuf)) { mc_cal_dump_req = 0u; return; }
+    (unsigned)calx_save_ok, (unsigned)calx_rep_over);
+  if (n < 0 || n >= (int)sizeof(zbuf)) { calx_rep_over = 1u; mc_cal_dump_req = 0u; return; }
   for (uint32_t i = 0; i < CAL_NPTS; i++)
   {
     int m = snprintf(zbuf + n, sizeof(zbuf) - n, "%s%ld", i ? "," : "",
                      (long)calx_k_uv[i]);
-    if (m < 0 || m >= (int)sizeof(zbuf) - n) { mc_cal_dump_req = 0u; return; }
+    if (m < 0 || m >= (int)sizeof(zbuf) - n) { calx_rep_over = 1u; mc_cal_dump_req = 0u; return; }
     n += m;
   }
   {
@@ -2601,7 +2607,7 @@ static void calx_report(void)
                      "],\"err\":[%u,%u],\"emax\":[%u,%u]}}\r\n",
                      (unsigned)calx_err_pm[0], (unsigned)calx_err_pm[1],
                      (unsigned)calx_hmax[0], (unsigned)calx_hmax[1]);
-    if (m < 0 || m >= (int)sizeof(zbuf) - n) { mc_cal_dump_req = 0u; return; }
+    if (m < 0 || m >= (int)sizeof(zbuf) - n) { calx_rep_over = 1u; mc_cal_dump_req = 0u; return; }
     n += m;
   }
 
@@ -2652,6 +2658,12 @@ static void calx_step(void)
         calx_t0 = HAL_GetTick();
         calx_stop_seen = 0u;
         calx_trip_seen = 0u;
+        calx_snap[0] = thermal_enable;
+        calx_snap[1] = max_enable;
+        calx_snap[2] = hw_enable;
+        calx_snap[3] = torque_limit;
+        mc_cfg_save_req = 0u;      /* отложенные записи Flash не должны висеть */
+        mc_cfg_reset_req = 0u;
         calx_last_seq = cal_seq;   /* начинать только с нового окна */
         cal_n = 0u;                /* прежнее частичное окно не в счёт */
       }
@@ -2682,6 +2694,17 @@ static void calx_step(void)
       (spd_src != 0u || tq_mode || ol_mode))
   {
     calx_fail = 2u;
+    calx_state = CALX_FAIL;
+    return;
+  }
+
+  /* Флаги защит не должны меняться во время прогона. */
+  if ((calx_state == CALX_CHECK || calx_state == CALX_WAIT ||
+       calx_state == CALX_COLLECT || calx_state == CALX_HOLD) &&
+      (thermal_enable != calx_snap[0] || max_enable != calx_snap[1] ||
+       hw_enable != calx_snap[2] || torque_limit != calx_snap[3]))
+  {
+    calx_fail = 8u;
     calx_state = CALX_FAIL;
     return;
   }
@@ -2717,6 +2740,17 @@ static void calx_step(void)
           calx_wins = 0u;
           calx_se = 0.0f;
           calx_sw = 0.0f;
+          break;
+        }
+        /* Скорость между окнами серии не должна уползать: оператор мог
+           тронуть ручку. Дрейф больше 30 об/мин — начинаем серию заново. */
+        if (calx_wins == 0u) calx_w0 = w;
+        else if (w > calx_w0 + 30.0f || w < calx_w0 - 30.0f)
+        {
+          calx_wins = 0u;
+          calx_se = 0.0f;
+          calx_sw = 0.0f;
+          calx_w0 = w;
           break;
         }
         calx_se += e_v * w;
@@ -2770,6 +2804,16 @@ static void calx_step(void)
           calx_hwins = 0u;
           calx_hsum = 0u;
           calx_hmax[calx_idx - CAL_NFIT] = 0u;   /* максимум — только по серии */
+          break;
+        }
+        /* Контрольные окна — та же проверка дрейфа скорости. */
+        if (calx_hwins == 0u) calx_hw0 = w;
+        else if (w > calx_hw0 + 30.0f || w < calx_hw0 - 30.0f)
+        {
+          calx_hwins = 0u;
+          calx_hsum = 0u;
+          calx_hmax[calx_idx - CAL_NFIT] = 0u;
+          calx_hw0 = w;
           break;
         }
         {

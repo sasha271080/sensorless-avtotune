@@ -118,7 +118,7 @@ void mc_cmd_parse(const uint8_t *buf, uint32_t len)
 
   /* CF — полный сброс настроек к заводским: стереть Flash-конфиг.
      Выполняется в главном цикле (стирание страницы долгое). */
-  if (match(buf, len, "CF", 2)) { mc_cfg_reset_req = 1; return; }
+  if (match(buf, len, "CF", 2)) { if (!mc_cal_busy()) mc_cfg_reset_req = 1; return; }
 
   /* --- Автонастройка модели: флаги, работа — в главном цикле ---
      AT — начать, AX — прервать (PWM в ноль), AR — отчёт,
@@ -131,7 +131,7 @@ void mc_cmd_parse(const uint8_t *buf, uint32_t len)
   /* WE1/WE0 — включить/выключить мост телеметрии в Wi-Fi модуль.
      По умолчанию включён (wifi_enable=1). Выключение останавливает
      и передачу кадров, и приём команд с беспроводного порта. */
-  if (match(buf, len, "WE", 2) && len >= 3) { wifi_enable = (buf[2] == '1'); return; }
+  if (match(buf, len, "WE", 2) && len >= 3) { if (mc_cal_busy()) return; wifi_enable = (buf[2] == '1'); return; }
 
   if (match(buf, len, "TE", 2) && len >= 3) { if (!mc_cal_busy()) thermal_enable = (buf[2] == '1'); return; }
   if (match(buf, len, "ME", 2) && len >= 3) { if (!mc_cal_busy()) max_enable     = (buf[2] == '1'); return; }
@@ -370,7 +370,7 @@ void mc_cmd_parse(const uint8_t *buf, uint32_t len)
 
   /* Pxxx — пауза после срабатывания токовой защиты */
   if (buf[0] == 'P' && parse_u32(buf, len, 1, &v))
-  { if (v >= 100 && v <= 30000) pause_time_ms = (uint32_t)v; return; }
+  { if (mc_cal_busy()) return; if (v >= 100 && v <= 30000) pause_time_ms = (uint32_t)v; return; }
 
   /* ====================== ОДНОБУКВЕННЫЕ КОМАНДЫ ====================== */
   if (len == 1)
@@ -387,7 +387,7 @@ void mc_cmd_parse(const uint8_t *buf, uint32_t len)
       case 'm': if (!mc_cal_busy()) pid_auto = 0; break;
       case 'r': if (!mc_cal_busy()) pid_ripple = 1; break;
       case 's': if (!mc_cal_busy()) pid_ripple = 0; break;
-      case 'w': mc_cfg_save_req = 1; break;     /* НЕ пишем Flash из ISR */
+      case 'w': if (!mc_cal_busy()) mc_cfg_save_req = 1; break;     /* НЕ пишем Flash из ISR */
       default: break;
     }
   }
