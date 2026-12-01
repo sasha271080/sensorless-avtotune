@@ -239,22 +239,22 @@ void mc_cmd_parse(const uint8_t *buf, uint32_t len)
   }
 
   if (match(buf, len, "TC", 2) && parse_u32(buf, len, 2, &v))
-  { if (v >= RPM_MIN && v <= RPM_MAX) tq_rpm_cap = (uint32_t)v; return; }
+  { if (mc_cal_busy()) return; if (v >= RPM_MIN && v <= RPM_MAX) tq_rpm_cap = (uint32_t)v; return; }
 
   if (match(buf, len, "TB", 2) && parse_u32(buf, len, 2, &v))
-  { if (v >= 0 && v <= 2000) tq_band = (uint32_t)v; return; }
+  { if (mc_cal_busy()) return; if (v >= 0 && v <= 2000) tq_band = (uint32_t)v; return; }
 
   if (match(buf, len, "TZ", 2) && parse_u32(buf, len, 2, &v))
-  { if (v >= 0 && v <= 500) tq_dz = (uint32_t)v; return; }
+  { if (mc_cal_busy()) return; if (v >= 0 && v <= 500) tq_dz = (uint32_t)v; return; }
 
   if (match(buf, len, "TR", 2) && parse_u32(buf, len, 2, &v))
-  { if (v >= 1 && v <= 200) tq_rate = (uint32_t)v; return; }
+  { if (mc_cal_busy()) return; if (v >= 1 && v <= 200) tq_rate = (uint32_t)v; return; }
 
   if (match(buf, len, "TM", 2) && parse_u32(buf, len, 2, &v))
-  { if (v >= 0 && v <= 3000) tq_imax = (uint32_t)v; return; }
+  { if (mc_cal_busy()) return; if (v >= 0 && v <= 3000) tq_imax = (uint32_t)v; return; }
 
   if (match(buf, len, "TF", 2) && parse_u32(buf, len, 2, &v))
-  { if (v >= 0 && v <= 1000) tq_floor = (uint32_t)v; return; }
+  { if (mc_cal_busy()) return; if (v >= 0 && v <= 1000) tq_floor = (uint32_t)v; return; }
 
   if (match(buf, len, "TS", 2) && parse_u32(buf, len, 2, &v))
   { if (mc_cal_busy()) return; if (v >= 0 && v <= 600000) tq_hold_ms = (uint32_t)v; return; }
