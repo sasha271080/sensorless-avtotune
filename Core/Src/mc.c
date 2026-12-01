@@ -2554,7 +2554,8 @@ static void calx_load(void)
   if (!flash_ok) return;
   const CalBlob_t *b = (const CalBlob_t *)CAL_FLASH_ADDR;
   if (b->magic != CAL_MAGIC || b->n != CAL_NPTS || b->crc != calx_crc(b)) return;
-  for (uint32_t i = 0; i < CAL_NPTS; i++)
+  /* Проверяем только fit-точки: у контрольных k не считается и равен 0. */
+  for (uint32_t i = 0; i < CAL_NFIT; i++)
     if (b->k_uv[i] <= 0) return;
   for (uint32_t i = 0; i < CAL_NPTS; i++) calx_k_uv[i] = b->k_uv[i];
   calx_use_model();
