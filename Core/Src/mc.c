@@ -1469,11 +1469,11 @@ static void trip_log_dump(void)
 
 static void trip_set(mc_trip_t t)
 {
+  if (t != TRIP_NONE) calx_trip_seen = 1u;   /* защёлка: RS не скроет аварию */
   trip_log_add(t);
   if (mc_trip == TRIP_NONE || t == TRIP_PEAK)
   {
     mc_trip = t;
-  calx_trip_seen = 1u;   /* защёлка: RS не должен скрыть аварию от калибровки */
     trip_time_ms = HAL_GetTick();
   }
   mc_duty = 0;
@@ -2458,7 +2458,8 @@ static uint8_t  calx_hmax[CAL_NHOLD];  /* максимум ошибки конт
 static uint8_t  calx_fail = 0u;        /* причина FAIL: 1 авария, 2 режим,
                                           3 таймаут, 4 fit, 5 holdout,
                                           6 отказ старта, 7 режим защиты,
-                                          8 изменение защит */
+                                          8 изменение защит,
+                                          9 защиты выключены */
 static uint8_t  calx_snap[4];          /* thermal/max/hw/torque на старте */
 static uint8_t  calx_save_ok = 0u;     /* результат последнего AS */
 
@@ -2651,6 +2652,11 @@ static void calx_step(void)
         calx_fail = 7u;          /* калибровка только в рабочем режиме 0 */
         calx_state = CALX_FAIL;
       }
+      else if (!hw_enable || !max_enable)
+      {
+        calx_fail = 9u;          /* обязательные защиты выключены */
+        calx_state = CALX_FAIL;
+      }
       else
       {
         calx_clear();
@@ -2690,7 +2696,8 @@ static void calx_step(void)
   /* Режим на время прогона зафиксирован: смена источника скорости, тяги
      или ручного режима делает точки негодными — сразу FAIL. */
   if ((calx_state == CALX_CHECK || calx_state == CALX_WAIT ||
-       calx_state == CALX_COLLECT || calx_state == CALX_HOLD) &&
+       calx_state == CALX_COLLECT || calx_state == CALX_FIT ||
+       calx_state == CALX_HOLD) &&
       (spd_src != 0u || tq_mode || ol_mode))
   {
     calx_fail = 2u;
@@ -2700,7 +2707,8 @@ static void calx_step(void)
 
   /* Флаги защит не должны меняться во время прогона. */
   if ((calx_state == CALX_CHECK || calx_state == CALX_WAIT ||
-       calx_state == CALX_COLLECT || calx_state == CALX_HOLD) &&
+       calx_state == CALX_COLLECT || calx_state == CALX_FIT ||
+       calx_state == CALX_HOLD) &&
       (thermal_enable != calx_snap[0] || max_enable != calx_snap[1] ||
        hw_enable != calx_snap[2] || torque_limit != calx_snap[3]))
   {
@@ -2857,7 +2865,8 @@ static void calx_step(void)
 uint8_t mc_cal_busy(void)
 {
   return (calx_state == CALX_CHECK || calx_state == CALX_WAIT ||
-          calx_state == CALX_COLLECT || calx_state == CALX_HOLD) ? 1u : 0u;
+          calx_state == CALX_COLLECT || calx_state == CALX_FIT ||
+          calx_state == CALX_HOLD) ? 1u : 0u;
 }
 
 /* --- Оценщик оборотов без датчика -------------------------------------

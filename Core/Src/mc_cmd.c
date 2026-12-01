@@ -104,7 +104,7 @@ void mc_cmd_parse(const uint8_t *buf, uint32_t len)
     else               { mc_armed = 0; inverter_sw = 0; }
     return;
   }
-  if (match(buf, len, "RP", 2)) { rpm_virt_sw = 0; return; }
+  if (match(buf, len, "RP", 2)) { if (!mc_cal_busy()) rpm_virt_sw = 0; return; }
 
   /* PG — пинг от ПК. Ничего не делает: нужен только чтобы обновить
      last_cmd_ms в начале функции. Телеметрию прошивка отдаёт сама, без
