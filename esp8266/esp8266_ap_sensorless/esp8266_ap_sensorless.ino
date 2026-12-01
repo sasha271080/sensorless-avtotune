@@ -1,5 +1,5 @@
 /* ==========================================================================
-   ВЕРСИЯ ПАНЕЛИ 2.31     2026-11-30      ветка feature/dashboard-parity
+   ВЕРСИЯ ПАНЕЛИ 2.32     2026-12-01      раздел автонастройки
 
    1.0  базовая панель: телеметрия, команды, TCP-мост, PG-пинг
    1.1  два графика — обороты и ток, выбор серий, пауза, окно 60 с
@@ -47,7 +47,8 @@
         калибровочные средние uav/iav/wav/st, защиты по энкодеру
         отделены от контура скорости
 
-   Открыли файл в Arduino IDE и в шапке видите 2.31 — версия свежая.
+   2.32 раздел «Автонастройка»: AT/AX/AR/AS из панели, статус и отчёт AR.
+   Открыли файл в Arduino IDE и в шапке видите 2.32 — версия свежая.
    Номер дублируется в панели: строка «диагностика» и /api/info (поле fw).
    ========================================================================== */
 
@@ -101,7 +102,7 @@
  *  НАСТРОЙКИ
  * ========================================================================== */
 
-#define FW_VERSION      "2.31-sens"
+#define FW_VERSION      "2.32-sens"
 
 /* Должно совпадать с WIFI_BAUD в Core/Inc/mc_wifi.h */
 #define LINK_BAUD       460800u
@@ -175,6 +176,11 @@ static uint32_t zoneMs  = 0;
 static char     tlogFrame[FRAME_MAX];
 static uint16_t tlogLen = 0;
 static uint32_t tlogMs  = 0;
+
+/* --- отчёт автонастройки AR: {"cal":{...}} — отдельно от телеметрии --- */
+static char     calFrame[FRAME_MAX];
+static uint16_t calLen = 0;
+static uint32_t calMs  = 0;
 
 /* --- сборка кадра из потока --- */
 static char     fbuf[FRAME_MAX];
@@ -711,6 +717,18 @@ ul.legend b{color:#c9d4e2;min-width:24px;font-weight:600;flex:0 0 auto}
       <p class="hint">Адаптивные коэффициенты по зонам оборотов. Kp, Ki, Kd — 0..5000; об/мин узла — 50..12000, значения выстраиваются по возрастанию. ZD приходит отдельной строкой и телеметрию не сбивает.</p>
     </div>
 
+        <div class="card wide">
+      <h2>Автонастройка</h2>
+      <div class="btns">
+        <button class="pri" id="calAt">Старт AT</button>
+        <button id="calAx">Стоп AX</button>
+        <button id="calRep">Отчёт AR</button>
+        <button id="calAs">Сохранить AS</button>
+      </div>
+      <div id="calSt" class="hint">—</div>
+      <pre id="calOut">—</pre>
+    </div>
+
     <div class="card wide">
       <h2>Терминал</h2>
       <div class="btns">
@@ -905,6 +923,7 @@ async function poll(){
       return;
     }
     st=j; render(j);
+    if($('calSt')&&j.cal!==undefined){ $('calSt').textContent='калибровка: '+j.cal+' · точка '+(j.calpt!==undefined?j.calpt:'—')+' · цель '+(j.cali!==undefined?j.cali:'—')+' мА'+(j.calpass?' · PASS':'')+(j.calwhy?' · why '+j.calwhy:''); }
     if(csvOn && csvRows.length<20000){
       var ic0=icnt();
       /* В каждой строке не только данные, но и действующие настройки:
@@ -1167,6 +1186,10 @@ async function info(){
 function rvSend(v){ window.rvLockT=Date.now(); cmd('RV'+v); }
 $('rvGo').onclick=function(){ rvSend($('rv').value); };
 $('rvMode').onclick=function(){ rvSend($('rv').value); };
+    if($('calAt'))$('calAt').onclick=function(){cmd('AT');};
+    if($('calAx'))$('calAx').onclick=function(){cmd('AX');};
+    if($('calAs'))$('calAs').onclick=function(){cmd('AS');};
+    if($('calRep'))$('calRep').onclick=async function(){ await cmd('AR'); setTimeout(async function(){ try{ var r=await fetch('/api/cal',{cache:'no-store'}); $('calOut').textContent=await r.text(); }catch(e){ $('calOut').textContent='нет отчёта'; } },500); };
 /* Пока палец на ползунке и 2,5 с после, кадр его не перебивает —
    иначе значение откатывалось к потенциометру, и «Задать» отправлял
    старое число (проблема 17.11). */
@@ -1503,6 +1526,12 @@ static void frameFeed(const uint8_t *p, size_t n)
           tlogLen = flen;
           tlogMs  = millis();
         }
+        else if (flen > 8 && strncmp(fbuf, "{\"cal\":{", 8) == 0)
+        {
+          memcpy(calFrame, fbuf, (size_t)flen + 1u);
+          calLen = flen;
+          calMs  = millis();
+        }
         else publishFrame();
       }
     }
@@ -1545,7 +1574,7 @@ static bool cmdAllowed(const String &c)
             s[0] == 'r' || s[0] == 's' || s[0] == 'w' ||
             (s[0] >= '0' && s[0] <= '3'));
 
-  static const char *WORD[] = { "ON", "OF", "HB", "RP", "PG", "RS", "ZD", "ZR", "CF", "EL" };
+  static const char *WORD[] = { "ON", "OF", "HB", "RP", "PG", "RS", "ZD", "ZR", "CF", "EL", "AT", "AX", "AR", "AS" };
   for (size_t i = 0; i < sizeof(WORD) / sizeof(WORD[0]); i++)
     if (c == WORD[i]) return true;
 
@@ -1746,6 +1775,15 @@ static void handleZones()
 
 /* Журнал аварий: STM32 отдаёт его на EL, ESP запоминает кадр и отдаёт
    браузеру по /api/tlog — ровно как таблицу зон. */
+static void handleCal()
+{
+  web.sendHeader("Cache-Control", "no-store");
+  web.sendHeader("Access-Control-Allow-Origin", "*");
+  web.sendHeader("X-Cal-Age", String(millis() - calMs));
+  if (calLen == 0) { web.send(200, "application/json", "{}"); return; }
+  web.send(200, "application/json", calFrame);
+}
+
 static void handleTlog()
 {
   web.sendHeader("Cache-Control", "no-store");
@@ -1915,6 +1953,7 @@ void setup()
   web.on("/api/info", handleInfo);
   web.on("/api/zones", handleZones);
   web.on("/api/tlog", handleTlog);
+  web.on("/api/cal", handleCal);
   web.on("/favicon.ico", handleFavicon);
   web.begin();
 

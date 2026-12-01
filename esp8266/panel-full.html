@@ -329,6 +329,18 @@ ul.legend b{color:#c9d4e2;min-width:24px;font-weight:600;flex:0 0 auto}
       <p class="hint">Адаптивные коэффициенты по зонам оборотов. Kp, Ki, Kd — 0..5000; об/мин узла — 50..12000, значения выстраиваются по возрастанию. ZD приходит отдельной строкой и телеметрию не сбивает.</p>
     </div>
 
+        <div class="card wide">
+      <h2>Автонастройка</h2>
+      <div class="btns">
+        <button class="pri" id="calAt">Старт AT</button>
+        <button id="calAx">Стоп AX</button>
+        <button id="calRep">Отчёт AR</button>
+        <button id="calAs">Сохранить AS</button>
+      </div>
+      <div id="calSt" class="hint">—</div>
+      <pre id="calOut">—</pre>
+    </div>
+
     <div class="card wide">
       <h2>Терминал</h2>
       <div class="btns">
@@ -523,6 +535,7 @@ async function poll(){
       return;
     }
     st=j; render(j);
+    if($('calSt')&&j.cal!==undefined){ $('calSt').textContent='калибровка: '+j.cal+' · точка '+(j.calpt!==undefined?j.calpt:'—')+' · цель '+(j.cali!==undefined?j.cali:'—')+' мА'+(j.calpass?' · PASS':'')+(j.calwhy?' · why '+j.calwhy:''); }
     if(csvOn && csvRows.length<20000){
       var ic0=icnt();
       /* В каждой строке не только данные, но и действующие настройки:
@@ -783,6 +796,10 @@ async function info(){
 function rvSend(v){ window.rvLockT=Date.now(); cmd('RV'+v); }
 $('rvGo').onclick=function(){ rvSend($('rv').value); };
 $('rvMode').onclick=function(){ rvSend($('rv').value); };
+    if($('calAt'))$('calAt').onclick=function(){cmd('AT');};
+    if($('calAx'))$('calAx').onclick=function(){cmd('AX');};
+    if($('calAs'))$('calAs').onclick=function(){cmd('AS');};
+    if($('calRep'))$('calRep').onclick=async function(){ await cmd('AR'); setTimeout(async function(){ try{ var r=await fetch('/api/cal',{cache:'no-store'}); $('calOut').textContent=await r.text(); }catch(e){ $('calOut').textContent='нет отчёта'; } },500); };
 /* Пока палец на ползунке и 2,5 с после, кадр его не перебивает —
    иначе значение откатывалось к потенциометру, и «Задать» отправлял
    старое число (проблема 17.11). */
