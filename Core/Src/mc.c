@@ -1691,6 +1691,7 @@ void mc_hw_trip(void)
      первый (более информативный для подбора порогов) код. Аппаратный
      срыв пишется только когда аварий не было. */
 if (mc_trip == TRIP_NONE) { mc_trip = TRIP_HW; trip_time_ms = HAL_GetTick(); }
+  calx_trip_seen = 1u;   /* аппаратный срыв тоже валит калибровку */
   mc_inverter_on = 0;
   mc_duty    = 0;
   ci_integral_fx = 0;
