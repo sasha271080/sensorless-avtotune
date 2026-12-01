@@ -2645,9 +2645,9 @@ static void calx_step(void)
     mc_cal_start_req = 0u;
     if (calx_state == CALX_OFF)
     {
-      if (!mc_inverter_on || mc_trip != TRIP_NONE)
+      if (!mc_inverter_on || mc_trip != TRIP_NONE || calx_trip_seen)
       {
-        calx_fail = 6u;          /* старт отклонён: инвертор/авария */
+        calx_fail = 6u;          /* старт отклонён: инвертор/авария в окне запроса */
         calx_state = CALX_FAIL;
       }
       else if (current_prot_mode != 0u)
@@ -2880,9 +2880,11 @@ static void calx_step(void)
 
 uint8_t mc_cal_busy(void)
 {
-  return (calx_state == CALX_CHECK || calx_state == CALX_WAIT ||
-          calx_state == CALX_COLLECT || calx_state == CALX_FIT ||
-          calx_state == CALX_HOLD) ? 1u : 0u;
+  /* Ожидающий запрос AT тоже «занят»: иначе RS и правки параметров
+     проходят в окне между командой и стартом автомата. */
+  return (mc_cal_start_req || calx_state == CALX_CHECK ||
+          calx_state == CALX_WAIT || calx_state == CALX_COLLECT ||
+          calx_state == CALX_FIT || calx_state == CALX_HOLD) ? 1u : 0u;
 }
 
 /* --- Оценщик оборотов без датчика -------------------------------------
