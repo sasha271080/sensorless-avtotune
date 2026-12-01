@@ -1,0 +1,436 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>CSV — графики</title>
+<style>
+:root{--bg:#0e1116;--card:#161b23;--line:#232c39;--txt:#e6edf6;--dim:#8b98a9;--acc:#39d3a4}
+*{box-sizing:border-box}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--txt);font:14px/1.45 system-ui,"Segoe UI",Roboto,sans-serif}
+.wrap{max-width:1180px;margin:0 auto;padding:14px}
+header{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:10px}
+h1{font-size:17px;margin:0;font-weight:650;white-space:nowrap}
+.grow{flex:1;min-width:120px;overflow-wrap:anywhere;color:var(--dim);font-size:13px}
+button,label.btn{font:inherit;color:var(--txt);background:#1d2530;border:1px solid var(--line);border-radius:9px;padding:7px 12px;cursor:pointer}
+button.pri,label.btn.pri{background:#173a31;border-color:#2a6b57;color:#a9f0d8}
+select{font:inherit;color:var(--txt);background:#1d2530;border:1px solid var(--line);border-radius:8px;padding:6px 8px}
+input[type=range]{width:100%;accent-color:#39d3a4}
+.legend{display:flex;gap:6px;flex-wrap:wrap;margin:4px 0 10px}
+.chip{display:inline-flex;gap:6px;align-items:center;background:#1b222c;border:1px solid var(--line);border-radius:20px;padding:4px 10px;font-size:12px;color:var(--dim);cursor:pointer;user-select:none}
+.chip i{width:10px;height:10px;border-radius:3px}
+.chip.off{opacity:.4}
+.chip b{color:var(--txt);font-variant-numeric:tabular-nums}
+.chart{margin:6px 0 10px}
+.chart .cap{display:flex;justify-content:space-between;gap:10px;font-size:12px;color:var(--dim);margin-bottom:2px}
+.chart .cap .now{color:var(--txt);font-variant-numeric:tabular-nums;font-weight:600}
+.chart canvas{width:100%;height:124px;display:block;background:#0d1218;border:1px solid var(--line);border-radius:8px;cursor:crosshair;touch-action:none}
+.tools{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:2px 0 8px}
+.tools input[type=range]{flex:1;min-width:180px}
+.drop{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:rgba(14,17,22,.96);z-index:50;padding:20px}
+.drop .box{border:2px dashed var(--line);border-radius:16px;padding:40px 28px;text-align:center;max-width:520px;width:100%;color:var(--dim)}
+.drop .box b{color:var(--txt);font-size:16px}
+.drop.hide{display:none}
+.dragover .box{border-color:var(--acc);background:#121a20}
+#cfgBox{margin:10px 0 0;font-size:12px;color:var(--dim);border-top:1px solid var(--line);padding-top:8px}
+#cfgBox summary{cursor:pointer;color:var(--dim)}
+#cfg{display:flex;flex-wrap:wrap;gap:6px 16px;padding:8px 2px}
+#cfg b{color:var(--txt);font-variant-numeric:tabular-nums;font-weight:600}
+footer{color:var(--dim);font-size:11px;text-align:center;margin:14px 0 6px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>CSV — графики</h1>
+    <span class="grow" id="fname">файл не открыт</span>
+    <label class="btn pri" for="file">Открыть файл</label>
+    <input type="file" id="file" accept=".csv,text/csv" hidden>
+    <select id="win" title="видимое окно">
+      <option value="0">Весь файл</option>
+      <option value="60">60 с</option>
+      <option value="20">20 с</option>
+      <option value="10">10 с</option>
+      <option value="5">5 с</option>
+    </select>
+  </header>
+
+  <div class="legend" id="legend"></div>
+  <div class="tools" id="tools" hidden>
+    <input type="range" id="pos" min="0" max="0" step="0.01" value="0">
+    <span id="tlab" style="font-size:12px;color:var(--dim);font-variant-numeric:tabular-nums;min-width:120px;text-align:right"></span>
+  </div>
+  <div id="charts"></div>
+  <details id="cfgBox" hidden open><summary>настройки в этой точке</summary><div id="cfg"></div></details>
+  <footer>колесо — масштаб по времени, перетаскивание — сдвиг; щёлкните по графику, чтобы закрепить курсор</footer>
+</div>
+
+<div class="drop" id="drop">
+  <div class="box">
+    <b>Перетащите CSV сюда</b><br><br>
+    или нажмите «Открыть файл» выше<br>
+    <span style="font-size:12px">подойдёт файл из панели: t,rpm,rpm_set,cur_a,rms_a,duty_pct,mv,p_w,trip</span>
+  </div>
+</div>
+
+<script>
+var SER=[
+  {k:'rpm',      label:'обороты',    unit:'об/мин', c:'#39d3a4', d:0},
+  {k:'rpm_set',  label:'задание',    unit:'об/мин', c:'#7ee0c9', d:0, dash:1},
+  {k:'cur_a',    label:'ток',        unit:'А',      c:'#f2b73c', d:2},
+  {k:'rms_a',    label:'RMS ток',    unit:'А',      c:'#d99a2b', d:2, dash:1},
+  {k:'iref_a',   label:'задание тока', unit:'А',    c:'#ffe08a', d:2, dash:1},
+  {k:'cl_cur_a', label:'предел тока', unit:'А',     c:'#ee5b5b', d:2, dash:1},
+  {k:'duty_pct', label:'ШИМ',        unit:'%',      c:'#6aa9ff', d:1},
+  {k:'mv',       label:'напряжение', unit:'В',      c:'#b98cff', d:0},
+  {k:'p_w',      label:'мощность',   unit:'Вт',     c:'#ff8f6a', d:1}
+];
+var $=function(i){return document.getElementById(i)};
+var F=null, enabled={}, vStart=0, vEnd=1, hoverT=null, pinned=false;
+
+/* ---------- разбор ---------- */
+function parseCsv(text){
+  var lines=text.replace(/\r/g,'').split('\n');
+  var head=null, rows=[], skipped=0;
+  for(var i=0;i<lines.length;i++){
+    var s=lines[i].trim(); if(!s) continue;
+    var p=s.split(',');
+    if(!head){
+      head=p.map(function(x){return x.trim()});
+      if(head.length<2) throw new Error('в файле нет заголовка CSV');
+      continue;
+    }
+    if(p.length!==head.length){ skipped++; continue; }
+    var r=[];
+    for(var k=0;k<head.length;k++){ var v=parseFloat(p[k]); r.push(isFinite(v)?v:null); }
+    if(r[0]===null) continue;
+    rows.push(r);
+  }
+  if(!rows.length) throw new Error('нет строк с числами');
+  return {cols:head, rows:rows, skipped:skipped};
+}
+
+function openText(text, name){
+  try{
+    F=parseCsv(text);
+  }catch(e){ alert('Не удалось прочитать файл: '+e.message); return; }
+  /* оставляем только те серии, что есть в файле */
+  enabled={};
+  SER.forEach(function(s){ if(F.cols.indexOf(s.k)>=0) enabled[s.k]=true; });
+  vStart=0; vEnd=Math.max(F.rows[F.rows.length-1][0]-F.rows[0][0],0.001);
+  hoverT=null; pinned=false;
+  var dur=vEnd;
+  $('fname').textContent=name+' · строк '+F.rows.length+' · '+fmt(dur, dur<10?2:1)+' с'+
+    (F.skipped?(' · пропущено '+F.skipped):'');
+  $('drop').classList.add('hide');
+  $('tools').hidden=false;
+  $('win').value='0';
+  buildLegend(); buildCharts(); drawAll();
+}
+
+/* ---------- элементы ---------- */
+function buildLegend(){
+  var box=$('legend'); box.innerHTML='';
+  SER.forEach(function(s){
+    if(F.cols.indexOf(s.k)<0) return;
+    var b=document.createElement('span'); b.className='chip';
+    b.innerHTML='<i style="background:'+s.c+'"></i>'+s.label+' <b id="lg-'+s.k+'">—</b>';
+    b.onclick=function(){
+      enabled[s.k]=!enabled[s.k];
+      b.classList.toggle('off',!enabled[s.k]);
+      buildCharts(); drawAll();
+    };
+    if(!enabled[s.k]) b.classList.add('off');
+    box.appendChild(b);
+  });
+}
+function buildCharts(){
+  var box=$('charts'); box.innerHTML='';
+  SER.forEach(function(s){
+    if(F.cols.indexOf(s.k)<0 || !enabled[s.k]) return;
+    var d=document.createElement('div'); d.className='chart';
+    d.innerHTML='<div class="cap"><span>'+s.label+', '+s.unit+'</span>'+
+                '<span class="now" id="now-'+s.k+'">—</span></div>'+
+                '<canvas id="cv-'+s.k+'"></canvas>';
+    box.appendChild(d);
+  });
+  syncPos();
+}
+function syncPos(){
+  var p=$('pos');
+  if(!F){ p.max=0; return; }
+  var full=F.rows[F.rows.length-1][0]-F.rows[0][0];
+  p.min=0; p.max=Math.max(full-(vEnd-vStart),0); p.value=Math.min(vStart,p.max);
+  $('tlab').textContent=fmt(vStart,1)+'…'+fmt(vEnd,1)+' с';
+}
+
+/* ---------- отрисовка ---------- */
+function drawAll(){
+  if(!F) return;
+  var w=$('charts').clientWidth||800;
+  SER.forEach(function(s){
+    if(!enabled[s.k]) return;
+    var cv=$('cv-'+s.k); if(!cv) return;
+    drawChart(cv,s,vStart,vEnd,w);
+  });
+  updateNow();
+}
+function drawChart(cv,s,xMin,xMax,cssW){
+  var dpr=window.devicePixelRatio||1, cssH=cv.clientHeight||124;
+  cv.width=Math.max(1,Math.round(cssW*dpr));
+  cv.height=Math.max(1,Math.round(cssH*dpr));
+  var ctx=cv.getContext('2d');
+  ctx.setTransform(dpr,0,0,dpr,0,0);
+  var w=cssW,h=cssH,padL=48,padR=10,padT=6,padB=16;
+  ctx.clearRect(0,0,w,h);
+
+  var ci=F.cols.indexOf(s.k); if(ci<0) return;
+  var rows=F.rows, n=rows.length;
+  var i0=lowerBound(xMin+T0()), i1=upperBound(xMax+T0());
+  if(i1<=i0){ i0=Math.max(0,Math.min(n-1,i1-1)); i1=Math.min(n,i0+1); }
+
+  var mn=Infinity,mx=-Infinity;
+  for(var i=i0;i<i1;i++){ var v=rows[i][ci]; if(v==null) continue; if(v<mn)mn=v; if(v>mx)mx=v; }
+  if(!isFinite(mn)){ mn=0; mx=1; }
+  if(mn===mx){ var dd=(Math.abs(mn)||1)*0.05; mn-=dd; mx+=dd; }
+  var pad=(mx-mn)*0.08; mn-=pad; mx+=pad;
+
+  var X=function(t){ return padL+(t-xMin)/(xMax-xMin)*(w-padL-padR); };
+  var Y=function(v){ return padT+(mx-v)/(mx-mn)*(h-padT-padB); };
+
+  ctx.strokeStyle='#1b2430'; ctx.lineWidth=1;
+  ctx.fillStyle='#8b98a9'; ctx.font='10px system-ui'; ctx.textAlign='right'; ctx.textBaseline='middle';
+  for(var g=0;g<=3;g++){
+    var val=mn+(mx-mn)*g/3, y=Y(val);
+    ctx.beginPath(); ctx.moveTo(padL,y); ctx.lineTo(w-padR,y); ctx.stroke();
+    ctx.fillText(fmt(val,s.d), padL-5, y);
+  }
+  ctx.textBaseline='top';
+  for(var k=0;k<=4;k++){
+    var tt=xMin+(xMax-xMin)*k/4, xx=X(tt);
+    ctx.textAlign=(k===0)?'left':((k===4)?'right':'center');
+    ctx.fillText(fmt(tt, tt<10?1:0)+' с', xx, h-padB+3);
+  }
+
+  var ti=F.cols.indexOf('trip');
+  if(ti>=0){
+    ctx.fillStyle='rgba(238,91,91,0.16)';
+    var step=(xMax-xMin)/Math.max(w,1)*1.5;
+    for(var q=i0;q<i1;q++){
+      if(rows[q][ti]>0){
+        var xa=X(rows[q][0]-T0());
+        ctx.fillRect(xa,padT,Math.max(2,X(rows[q][0]-T0()+step)-xa),h-padT-padB);
+      }
+    }
+  }
+
+  ctx.strokeStyle=s.c; ctx.lineWidth=1.4; ctx.lineJoin='round';
+  ctx.setLineDash(s.dash?[4,3]:[]);
+  ctx.beginPath();
+  var started=false, cols=Math.max(1,Math.floor(w-padL-padR));
+  for(var x=0;x<cols;x++){
+    var ta=xMin+(x/cols)*(xMax-xMin), tb=xMin+((x+1)/cols)*(xMax-xMin);
+    var a=lowerBound(ta+T0()), b=upperBound(tb+T0());
+    if(b<=a) continue;
+    var lo=Infinity,hi=-Infinity,any=false;
+    for(var j=a;j<b;j++){ var yv=rows[j][ci]; if(yv==null) continue; if(yv<lo)lo=yv; if(yv>hi)hi=yv; any=true; }
+    if(!any) continue;
+    var px=padL+x, y1=Y(lo), y2=Y(hi);
+    if(!started){ ctx.moveTo(px,y1); started=true; }
+    ctx.lineTo(px,y1);
+    if(y2!==y1) ctx.lineTo(px,y2);
+  }
+  ctx.stroke(); ctx.setLineDash([]);
+
+  if(hoverT!==null && hoverT>=xMin && hoverT<=xMax){
+    var hx=X(hoverT), ri=nearest(hoverT+T0()), val2=rows[ri][ci];
+    ctx.strokeStyle='rgba(230,237,246,0.5)'; ctx.lineWidth=1;
+    ctx.beginPath(); ctx.moveTo(hx,padT); ctx.lineTo(hx,h-padB); ctx.stroke();
+    if(val2!=null){
+      ctx.fillStyle=s.c;
+      ctx.beginPath(); ctx.arc(hx,Y(val2),3.2,0,6.283); ctx.fill();
+      bubble(ctx,s,hx,Y(val2),w,padR,padT,h-padB);
+    }
+  }
+}
+function bubble(ctx,s,hx,hy,w,padR,padT,padB){
+  var txt=fmt(0,0); /* заполним ниже */
+  var v=valueAt(s);
+  if(v===null) return;
+  txt=fmt(v,s.d)+' '+s.unit;
+  ctx.font='600 11px system-ui';
+  var tw=ctx.measureText(txt).width, bw=tw+12, bh=18;
+  var bx=hx+10, by=Math.max(padT+2,Math.min(hy-bh-4,padB-bh-2));
+  if(bx+bw>w-padR) bx=hx-bw-10;
+  ctx.fillStyle='rgba(13,18,24,.92)';
+  ctx.strokeStyle=s.c; ctx.lineWidth=1;
+  roundRect(ctx,bx,by,bw,bh,5); ctx.fill(); ctx.stroke();
+  ctx.fillStyle=s.c; ctx.textAlign='left'; ctx.textBaseline='middle';
+  ctx.fillText(txt,bx+6,by+bh/2+0.5);
+}
+function roundRect(ctx,x,y,w,h,r){
+  ctx.beginPath();
+  ctx.moveTo(x+r,y); ctx.arcTo(x+w,y,x+w,y+h,r); ctx.arcTo(x+w,y+h,x,y+h,r);
+  ctx.arcTo(x,y+h,x,y,r); ctx.arcTo(x,y,x+w,y,r); ctx.closePath();
+}
+function valueAt(s){
+  if(hoverT===null||!F) return null;
+  var ci=F.cols.indexOf(s.k); if(ci<0) return null;
+  return F.rows[nearest(hoverT+T0())][ci];
+}
+function updateNow(){
+  SER.forEach(function(s){
+    var el=$('now-'+s.k), lg=$('lg-'+s.k);
+    var v=(hoverT===null)?null:valueAt(s);
+    if(el) el.textContent=(v==null)?'—':(fmt(v,s.d)+' '+s.unit);
+    if(lg) lg.textContent=(v==null)?'—':fmt(v,s.d);
+  });
+  updateCfg();
+}
+
+/* настройки, которые панель пишет в CSV рядом с данными */
+var CFG=[
+  ['fr','фильтр оборотов',0],['fd','фильтр D',0],['sl','делитель контура',0],
+  ['ss','плавный пуск',0],['ru','разгон',0],['rd','торможение',0],
+  ['uv','сеть, В',0],['bt','форсаж, мс',0],['cp','Kp тока',0],['ci','Ki тока',0],
+  ['cl_a','предел тока, А',2],['cn_a','пол тока, А',2],
+  ['tc','потолок тяги, об/мин',0],['tb','полоса тяги, об/мин',0],['tz','мёртвая зона',0],
+  ['tr','темп тока',0],['tm_a','предел тяги, А',2],['tf_a','ток трогания, А',2],
+  ['ts','стоянка, мс',0],['kp','Kp',0],['ki','Ki',0],['kd','Kd',0]
+];
+function updateCfg(){
+  var box=$('cfgBox'), out=$('cfg');
+  if(!F){ if(box) box.hidden=true; return; }
+  var have=CFG.filter(function(c){ return F.cols.indexOf(c[0])>=0; });
+  if(!have.length){ box.hidden=true; return; }
+  box.hidden=false;
+  var i=(hoverT===null)?0:nearest(hoverT+T0());
+  out.innerHTML=have.map(function(c){
+    var v=F.rows[i][F.cols.indexOf(c[0])];
+    return '<span class="ck">'+c[1]+'</span> <b>'+fmt(v,c[2])+'</b>';
+  }).join('');
+}
+
+/* ---------- шкала ---------- */
+function T0(){ return F.rows[0][0]; }
+function lowerBound(t){ var a=0,b=F.rows.length; while(a<b){ var m=(a+b)>>1; if(F.rows[m][0]<t)a=m+1; else b=m; } return a; }
+function upperBound(t){ var a=0,b=F.rows.length; while(a<b){ var m=(a+b)>>1; if(F.rows[m][0]<=t)a=m+1; else b=m; } return a; }
+function nearest(t){ var i=lowerBound(t); if(i<=0)return 0; if(i>=F.rows.length)return F.rows.length-1; return (t-F.rows[i-1][0]<=F.rows[i][0]-t)?i-1:i; }
+function fmt(v,d){
+  if(v==null||!isFinite(v)) return '—';
+  var a=Math.abs(v);
+  if(d===0||a>=1000) return String(Math.round(v));
+  return v.toFixed(d).replace(/\.?0+$/,'');
+}
+
+/* ---------- курсор, масштаб, сдвиг ---------- */
+function timeAt(clientX, cv){
+  var r=cv.getBoundingClientRect(), padL=48, padR=10;
+  var x=Math.min(Math.max(clientX-r.left,padL),r.width-padR);
+  return vStart+(x-padL)/(r.width-padL-padR)*(vEnd-vStart);
+}
+function anyCanvas(){ return $('charts').querySelector('canvas'); }
+
+$('charts').addEventListener('mousemove',function(e){
+  if(!F) return;
+  var cv=e.target.closest('canvas'); if(!cv) return;
+  hoverT=timeAt(e.clientX,cv); drawAll();
+});
+$('charts').addEventListener('mouseleave',function(){ if(!pinned){ hoverT=null; drawAll(); } });
+$('charts').addEventListener('click',function(e){
+  var cv=e.target.closest('canvas'); if(!cv) return;
+  hoverT=timeAt(e.clientX,cv); pinned=true; drawAll();
+});
+
+/* колесо — масштаб вокруг курсора */
+$('charts').addEventListener('wheel',function(e){
+  if(!F) return;
+  e.preventDefault();
+  var cv=e.target.closest('canvas'); if(!cv) return;
+  var t=timeAt(e.clientX,cv);
+  var full=F.rows[F.rows.length-1][0]-F.rows[0][0];
+  var k=(e.deltaY>0)?1.25:0.8;
+  var span=Math.min(Math.max((vEnd-vStart)*k,0.5),full);
+  var frac=(t-vStart)/(vEnd-vStart);
+  var s=t-frac*span;
+  s=Math.max(0,Math.min(s,full-span));
+  vStart=s; vEnd=s+span;
+  syncPos(); drawAll();
+},{passive:false});
+
+/* перетаскивание — сдвиг */
+var drag=null;
+$('charts').addEventListener('mousedown',function(e){
+  var cv=e.target.closest('canvas'); if(!cv||!F) return;
+  drag={x:e.clientX, s:vStart, e:vEnd, w:cv.getBoundingClientRect().width};
+  e.preventDefault();
+});
+window.addEventListener('mousemove',function(e){
+  if(!drag) return;
+  var full=F.rows[F.rows.length-1][0]-F.rows[0][0];
+  var span=drag.e-drag.s;
+  var dt=-(e.clientX-drag.x)/(drag.w-58)*span;
+  var s=Math.max(0,Math.min(drag.s+dt,full-span));
+  vStart=s; vEnd=s+span; syncPos(); drawAll();
+});
+window.addEventListener('mouseup',function(){ drag=null; });
+
+$('win').onchange=function(){
+  if(!F) return;
+  var v=parseFloat(this.value)||0, full=F.rows[F.rows.length-1][0]-F.rows[0][0];
+  if(!v){ vStart=0; vEnd=Math.max(full,0.001); }
+  else { var span=Math.min(v,full); vEnd=Math.min(vEnd,full); vStart=Math.max(0,vEnd-span); vEnd=vStart+span; }
+  syncPos(); drawAll();
+};
+$('pos').oninput=function(){
+  var span=vEnd-vStart;
+  vStart=parseFloat(this.value)||0; vEnd=vStart+span;
+  drawAll();
+};
+window.addEventListener('resize',function(){ drawAll(); });
+
+/* ---------- файл ---------- */
+$('file').onchange=function(){
+  if(!this.files.length) return;
+  var f=this.files[0], r=new FileReader();
+  r.onload=function(){ openText(String(r.result), f.name); };
+  r.readAsText(f,'utf-8');
+  this.value='';
+};
+['dragenter','dragover'].forEach(function(ev){
+  document.addEventListener(ev,function(e){ e.preventDefault(); document.body.classList.add('dragover'); });
+});
+['dragleave','drop'].forEach(function(ev){
+  document.addEventListener(ev,function(e){ e.preventDefault(); document.body.classList.remove('dragover'); });
+});
+document.addEventListener('drop',function(e){
+  if(!e.dataTransfer.files.length) return;
+  var f=e.dataTransfer.files[0], r=new FileReader();
+  r.onload=function(){ openText(String(r.result), f.name); };
+  r.readAsText(f,'utf-8');
+});
+
+/* демо для быстрой проверки: откройте файл с #demo */
+if(location.hash==='#demo'){
+  var t0=Date.now()/1000,
+      s='t,rpm,rpm_set,cur_a,rms_a,duty_pct,mv,p_w,trip,'+
+        'iref_a,cl_cur_a,limit,bst,pot,on,ul,prot,tq,ol,auto,kpu,kiu,kdu,eg,eok,esp,eduty,ovr,'+
+        'fr,fd,sl,ss,ru,rd,uv,bt,cp,ci,cl_a,cn_a,tc,tb,tz,tr,tm_a,tf_a,ts,kp,ki,kd\n';
+  for(var i=0;i<800;i++){
+    var t=t0+i*0.3, rpm=1500+900*Math.sin(i/40), set=1600+700*Math.sin(i/60);
+    var cur=0.3+0.5*Math.abs(Math.sin(i/25)), rms=cur*0.99;
+    var duty=rpm/6000*100, mv=40+0.036*rpm, pw=mv*cur;
+    var trip=(i>500&&i<512)?7:0;
+    s+=[t.toFixed(1),rpm.toFixed(0),set.toFixed(0),cur.toFixed(2),rms.toFixed(2),
+        duty.toFixed(1),mv.toFixed(0),pw.toFixed(1),trip,
+        (cur*0.6).toFixed(3),'2.00',0,0,1766,1,1,0,0,0,1,300,110,260,0,0,0,500,0,
+        2,2,16,25,10,30,230,300,5,250,2.00,0.55,4200,250,35,22,1.68,0.14,8000,314,132,192
+       ].join(',')+'\n';
+  }
+  openText(s,'демо-данные.csv');
+  hoverT=120; pinned=true; drawAll();
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,204 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Контроллер ДПТ — клиент телеметрии</title>
+<style>
+:root{--bg:#0b0f14;--card:#141a22;--line:#243040;--txt:#e6edf3;--dim:#8b98a9;
+--acc:#39d3a4;--warn:#f5c06b;--bad:#ff6b6b}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--txt);
+font:14px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+.wrap{max-width:760px;margin:0 auto;padding:16px 14px 40px}
+h1{font-size:17px;margin:0 0 2px}
+.sub{color:var(--dim);font-size:12px;margin-bottom:12px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;
+padding:12px 14px;margin-bottom:10px}
+.card h2{font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:var(--dim);
+margin:0 0 8px;font-weight:600}
+.row{display:flex;justify-content:space-between;gap:12px;padding:3px 0}
+.row span{color:var(--dim)}
+.row b{font-variant-numeric:tabular-nums;font-weight:600}
+.big{font-size:34px;font-weight:650;font-variant-numeric:tabular-nums;line-height:1.1}
+.big small{font-size:13px;color:var(--dim);font-weight:500;margin-left:4px}
+.chip{display:inline-block;font-size:12px;padding:3px 9px;border-radius:999px;
+border:1px solid var(--line);color:var(--dim);margin:0 6px 6px 0}
+.chip.ok{color:var(--acc);border-color:#1f5c4a}
+.chip.bad{color:var(--bad);border-color:#5c2a2a}
+.v-ok{color:var(--acc)}.v-bad{color:var(--bad)}.v-warn{color:var(--warn)}
+.btns{display:flex;flex-wrap:wrap;gap:8px;margin-top:4px}
+button{font:13px system-ui;color:var(--txt);background:#1d2530;border:1px solid var(--line);
+border-radius:9px;padding:9px 12px;cursor:pointer}
+button:hover{border-color:#33465e}
+button.pri{background:#173c31;border-color:#1f5c4a;color:var(--acc);font-weight:600}
+button.dng{background:#3a1d1d;border-color:#5c2a2a;color:#ffb3b3}
+.addr{display:flex;gap:8px}
+.addr input{flex:1;min-width:0;font:13px ui-monospace,monospace;color:var(--txt);
+background:#0e131a;border:1px solid var(--line);border-radius:9px;padding:9px 10px}
+canvas{width:100%;height:150px;display:block}
+.legend{display:flex;gap:14px;font-size:12px;color:var(--dim);margin-top:4px}
+.legend i{display:inline-block;width:14px;height:3px;border-radius:2px;margin-right:5px;
+vertical-align:middle}
+.note{color:var(--dim);font-size:12px;margin-top:8px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Контроллер ДПТ — клиент телеметрии</h1>
+  <div class="sub">Открывается локально, работает с ESP по Wi-Fi</div>
+
+  <div class="card">
+    <h2>Подключение</h2>
+    <div class="addr">
+      <input id="addr" value="motor.local" spellcheck="false" autocomplete="off">
+      <button class="pri" id="conn">Подключиться</button>
+    </div>
+    <div id="chips" style="margin-top:10px"></div>
+    <div class="note" id="note">Адрес можно записать как <code>motor.local</code> или IP модуля.</div>
+  </div>
+
+  <div class="card">
+    <h2>Обороты</h2>
+    <div class="big"><span id="rpm">—</span><small>об/мин</small></div>
+    <div class="row"><span>задание</span><b id="set">—</b></div>
+    <div class="row"><span>потенциометр PA2</span><b id="pot">—</b></div>
+  </div>
+
+  <div class="card">
+    <h2>Ток и ШИМ</h2>
+    <div class="big"><span id="amp">—</span><small>А</small></div>
+    <div class="row"><span>задание тока</span><b id="iref">—</b></div>
+    <div class="row"><span>порог</span><b id="lim">—</b></div>
+    <div class="row"><span>заполнение ШИМ</span><b id="duty">—</b></div>
+    <div class="row"><span>напряжение двигателя</span><b id="mv">—</b></div>
+  </div>
+
+  <div class="card">
+    <h2>График, 60 с</h2>
+    <canvas id="chart"></canvas>
+    <div class="legend">
+      <span><i style="background:#39d3a4"></i>обороты</span>
+      <span><i style="background:#7aa2f7"></i>ток</span>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Управление</h2>
+    <div class="btns">
+      <button class="pri" data-cmd="ON">Пуск</button>
+      <button data-cmd="OF">Стоп</button>
+      <button data-cmd="UL1">Разблокировать</button>
+      <button class="dng" data-cmd="RS">Сброс аварии</button>
+    </div>
+    <div class="btns">
+      <button data-cmd="WE1">Мост ВКЛ</button>
+      <button data-cmd="WE0">Мост ВЫКЛ</button>
+    </div>
+    <div class="note">После включения выход заперт — сначала «Разблокировать».</div>
+  </div>
+</div>
+
+<script>
+var $=function(i){return document.getElementById(i)};
+var HOST='motor.local', hist=[], timer=null, ok=false;
+
+try{ var s=localStorage.getItem('espHost'); if(s) HOST=s; }catch(e){}
+$('addr').value=HOST;
+
+function base(){ return 'http://'+HOST.replace(/^https?:\/\//,'').replace(/\/+$/,''); }
+function chip(t,cls){ return '<span class="chip '+(cls||'')+'">'+t+'</span>'; }
+
+function chk(){
+  $('chips').innerHTML = ok ? chip('связь есть','ok') : chip('нет связи','bad');
+}
+
+function save(){ try{ localStorage.setItem('espHost',HOST); }catch(e){} }
+
+$('conn').onclick=function(){
+  var v=$('addr').value.trim();
+  if(!v) return;
+  HOST=v; save(); hist=[]; ok=false; chk(); poll(); info();
+};
+
+function getJSON(url, ms){
+  return new Promise(function(res, rej){
+    var ac = new AbortController();
+    var t = setTimeout(function(){ ac.abort(); rej('timeout'); }, ms||1500);
+    fetch(url,{cache:'no-store',signal:ac.signal})
+      .then(function(r){ clearTimeout(t); if(!r.ok) throw 0; return r.json(); })
+      .then(res).catch(function(e){ clearTimeout(t); rej(e); });
+  });
+}
+
+async function poll(){
+  clearTimeout(timer);
+  try{
+    var j=await getJSON(base()+'/api/data',1500);
+    ok=true; chk(); render(j);
+  }catch(e){ ok=false; chk(); }
+  timer=setTimeout(poll, ok?300:1000);
+}
+
+function render(j){
+  var ic=834;
+  $('rpm').textContent=j.rpm;
+  $('set').textContent=j.rpm_set+' об/мин';
+  $('pot').textContent=j.pot;
+  $('amp').textContent=(j.cur/ic).toFixed(2);
+  $('iref').textContent=(j.iref/ic).toFixed(2)+' А';
+  $('lim').textContent=(j.limit/ic).toFixed(2)+' А';
+  $('duty').textContent=(j.duty/10).toFixed(1)+' %';
+  $('mv').textContent=j.mv+' В';
+  hist.push({t:Date.now(),rpm:j.rpm,cur:j.cur/ic});
+  var t0=Date.now()-60000;
+  while(hist.length && hist[0].t<t0) hist.shift();
+  draw();
+}
+
+function draw(){
+  var c=$('chart'), dpr=window.devicePixelRatio||1;
+  var w=c.clientWidth||600,h=c.clientHeight||150;
+  if(c.width!==Math.round(w*dpr)||c.height!==Math.round(h*dpr)){
+    c.width=Math.round(w*dpr); c.height=Math.round(h*dpr);
+  }
+  var g=c.getContext('2d'); g.setTransform(dpr,0,0,dpr,0,0);
+  g.clearRect(0,0,w,h);
+  var now=Date.now(), t0=now-60000;
+  var top=8,bot=h-6;
+  g.strokeStyle='#1b232e'; g.lineWidth=1;
+  for(var i=0;i<=3;i++){ var y=top+(bot-top)*i/3; g.beginPath(); g.moveTo(0,y); g.lineTo(w,y); g.stroke(); }
+  if(hist.length<2) return;
+  var m=1;
+  for(var i=0;i<hist.length;i++){ if(hist[i].rpm>m)m=hist[i].rpm; if(hist[i].cur>m)m=hist[i].cur; }
+  m*=1.15;
+  function X(t){ return w*(t-t0)/60000; }
+  function Y(v){ return bot-(bot-top)*Math.min(1,v/m); }
+  function line(key,color){
+    g.strokeStyle=color; g.lineWidth=1.6; g.beginPath();
+    for(var i=0;i<hist.length;i++){
+      var x=X(hist[i].t), y=Y(hist[i][key]);
+      if(i===0) g.moveTo(x,y); else g.lineTo(x,y);
+    }
+    g.stroke();
+  }
+  line('rpm','#39d3a4'); line('cur','#7aa2f7');
+}
+
+document.addEventListener('click',function(e){
+  var b=e.target.closest('[data-cmd]');
+  if(!b) return;
+  fetch(base()+'/api/cmd?c='+encodeURIComponent(b.dataset.cmd),{cache:'no-store'}).catch(function(){});
+});
+
+async function info(){
+  try{
+    var j=await getJSON(base()+'/api/info',1500);
+    $('note').textContent='Модуль: '+(j.fw||'?')+' · '+(j.mode||'')+' · '+j.apip+(j.staip?(' · сеть '+j.staip):'');
+  }catch(e){ $('note').textContent='Модуль не отвечает по '+base(); }
+}
+
+poll(); info(); setInterval(info,5000);
+</script>
+</body>
+</html>
