@@ -91,16 +91,16 @@ void mc_cmd_parse(const uint8_t *buf, uint32_t len)
 
   /* ON действует только после разблокировки UL1: иначе кнопка «Пуск»
      молча включала бы выход в обход стартовой защёлки. */
-  if (match(buf, len, "ON", 2)) { if (mc_armed) inverter_sw = 1; return; }
+  if (match(buf, len, "ON", 2)) { if (mc_armed && !mc_cal_busy()) inverter_sw = 1; return; }
   if (match(buf, len, "OF", 2)) { inverter_sw = 2; return; }
-  if (match(buf, len, "HB", 2)) { inverter_sw = 0; return; }
+  if (match(buf, len, "HB", 2)) { if (!mc_cal_busy()) inverter_sw = 0; return; }
 
   /* UL1 / UL0 — разблокировать и снова заблокировать выход.
      При старте выход заперт: тумблер и ON не действуют, пока не придёт UL1.
      UL0 сразу возвращает инвертор в ручной режим и гасит выход. */
   if (match(buf, len, "UL", 2) && len >= 3)
   {
-    if (buf[2] == '1') mc_armed = 1;
+    if (buf[2] == '1') { if (!mc_cal_busy()) mc_armed = 1; }
     else               { mc_armed = 0; inverter_sw = 0; }
     return;
   }
@@ -124,7 +124,7 @@ void mc_cmd_parse(const uint8_t *buf, uint32_t len)
      AT — начать, AX — прервать (PWM в ноль), AR — отчёт,
      AS — сохранить принятую модель (только после PASS, мотор стоит). */
   if (match(buf, len, "AT", 2)) { mc_cal_start_req = 1; return; }
-  if (match(buf, len, "AX", 2)) { mc_cal_abort_req = 1; return; }
+  if (match(buf, len, "AX", 2)) { mc_cal_abort_req = 1; inverter_sw = 2; return; }
   if (match(buf, len, "AR", 2)) { mc_cal_dump_req  = 1; return; }
   if (match(buf, len, "AS", 2)) { mc_cal_save_req  = 1; return; }
 

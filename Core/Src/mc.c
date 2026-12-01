@@ -2655,7 +2655,7 @@ static void calx_step(void)
         calx_fail = 7u;          /* калибровка только в рабочем режиме 0 */
         calx_state = CALX_FAIL;
       }
-      else if (!hw_enable || !max_enable)
+      else if (!hw_enable || !max_enable || !thermal_enable)
       {
         calx_fail = 9u;          /* обязательные защиты выключены */
         calx_state = CALX_FAIL;
