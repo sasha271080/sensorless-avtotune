@@ -477,19 +477,21 @@ function cmd(c){
      телеметрию — поэтому не отправляем и говорим об этом в журнале. */
   if(c==='o'){
     addLog('\u2715 o: O-кадры идут только по USB, через Wi-Fi панель ослепнет');
-    return;
+    return Promise.resolve(false);
   }
   var tries=0;
-  function go(){
-    fetch('/api/cmd?c='+encodeURIComponent(c),{cache:'no-store'}).then(function(r){
-      if(!r.ok) throw 0;
-      addLog('\u2192 '+c);
-    }).catch(function(){
-      if(++tries<3) setTimeout(go,250);
-      else addLog('\u2715 '+c+' — нет связи');
-    });
-  }
-  go();
+  return new Promise(function(done){
+    function go(){
+      fetch('/api/cmd?c='+encodeURIComponent(c),{cache:'no-store'}).then(function(r){
+        if(!r.ok) throw 0;
+        addLog('\u2192 '+c); done(true);
+      }).catch(function(){
+        if(++tries<3) setTimeout(go,250);
+        else { addLog('\u2715 '+c+' — нет связи'); done(false); }
+      });
+    }
+    go();
+  });
 }
 
 $('armBtn').onclick=function(){ cmd(armed?'UL0':'UL1'); };
@@ -799,7 +801,7 @@ $('rvMode').onclick=function(){ rvSend($('rv').value); };
     if($('calAt'))$('calAt').onclick=function(){cmd('AT');};
     if($('calAx'))$('calAx').onclick=function(){cmd('AX');};
     if($('calAs'))$('calAs').onclick=function(){cmd('AS');};
-    if($('calRep'))$('calRep').onclick=async function(){ await cmd('AR'); setTimeout(async function(){ try{ var r=await fetch('/api/cal',{cache:'no-store'}); $('calOut').textContent=await r.text(); }catch(e){ $('calOut').textContent='нет отчёта'; } },500); };
+    if($('calRep'))$('calRep').onclick=async function(){ $('calOut').textContent='…'; await cmd('AR'); var t0=Date.now(); while(Date.now()-t0<3000){ await new Promise(function(rr){setTimeout(rr,150);}); try{ var rc=await fetch('/api/cal',{cache:'no-store'}); var tx=await rc.text(); if(tx && tx!=='{}' && tx.length>2){ $('calOut').textContent=tx; return; } }catch(e){} } $('calOut').textContent='нет отчёта'; };
 /* Пока палец на ползунке и 2,5 с после, кадр его не перебивает —
    иначе значение откатывалось к потенциометру, и «Задать» отправлял
    старое число (проблема 17.11). */
