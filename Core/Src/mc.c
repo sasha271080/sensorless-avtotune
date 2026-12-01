@@ -2357,6 +2357,9 @@ static uint32_t cal_t0;                   /* начало окна, мс */
 static uint32_t cal_seq;                  /* номер завершённого окна */
 static uint32_t cal_u, cal_i, cal_w;      /* средние за последнее окно */
 static uint8_t  cal_st;                   /* 1 = точка установившаяся */
+static uint32_t cal_u_prev, cal_i_prev;   /* средние прошлого окна */
+static uint8_t  cal_have_prev;            /* 1 = есть прошлое окно */
+static uint8_t  cal_drift;                /* 1 = дрейф средних U/I */
 
 static void cal_accum(uint32_t u, uint32_t i, int32_t w)
 {
@@ -2384,12 +2387,24 @@ static void cal_accum(uint32_t u, uint32_t i, int32_t w)
     cal_u = cal_su / cal_n;
     cal_i = cal_si / cal_n;
     cal_w = cal_sw / cal_n;
-    /* Пороги по реальному стенду: пульсации шины 2–5 В при 680 мкФ и
-       токе 0,6 А, размах тока до 90 отсчётов на окне. Обороты ±40,
-       ток ±120 отсчётов (≈0,14 А), напряжение ±8 В (3,5 % от 230 В). */
-    cal_st = ((cal_w_hi - cal_w_lo) <= 40u) &&
-             ((cal_i_hi - cal_i_lo) <= 120u) &&
-             ((cal_u_hi - cal_u_lo) <= 8u) ? 1u : 0u;
+    /* Установившийся режим — по ДРЕЙФУ СРЕДНИХ между окнами, а не по
+       размаху мгновенных U/I: размах — это шум контура тока/ШИМ, он
+       симметричен и средним не мешает. Обороты оставляем по размаху:
+       механический провал делает точку непригодной. */
+    {
+      uint8_t st = ((cal_w_hi - cal_w_lo) <= 40u) ? 1u : 0u;
+      cal_drift = 0u;
+      if (cal_have_prev)
+      {
+        uint32_t du = (cal_u > cal_u_prev) ? (cal_u - cal_u_prev) : (cal_u_prev - cal_u);
+        uint32_t di = (cal_i > cal_i_prev) ? (cal_i - cal_i_prev) : (cal_i_prev - cal_i);
+        if (du > 2u || di > 60u) { cal_drift = 1u; st = 0u; }  /* U>2 В, I>60 отсч. */
+      }
+      cal_u_prev = cal_u;
+      cal_i_prev = cal_i;
+      cal_have_prev = 1u;
+      cal_st = st;
+    }
     cal_seq++;
     cal_n = 0u;
   }
@@ -2759,7 +2774,14 @@ static void calx_step(void)
         float e_v = (float)cal_u - EST_R_OHM * i_a;
         float w   = (float)cal_w;
         /* Окна точки должны идти подряд: невалидное окно обнуляет набор. */
-        if (!cal_st || i_ma < tgt - CAL_I_TOL_MA || i_ma > tgt + CAL_I_TOL_MA ||
+        if (!cal_st)
+        {
+          /* Провал оборотов: окно пропускаем, серию не сбрасываем.
+             Дрейф средних U/I — режим изменился, серию начинаем заново. */
+          if (cal_drift) { calx_wins = 0u; calx_se = 0.0f; calx_sw = 0.0f; }
+          break;
+        }
+        if (i_ma < tgt - CAL_I_TOL_MA || i_ma > tgt + CAL_I_TOL_MA ||
             e_v <= 0.0f || w < 500.0f)
         {
           calx_wins = 0u;
@@ -2823,7 +2845,18 @@ static void calx_step(void)
         float e_v = (float)cal_u - EST_R_OHM * i_a;
         float w   = (float)cal_w;
         float k   = calx_k_cand(i_a);
-        if (!cal_st || i_ma < tgt - CAL_I_TOL_MA || i_ma > tgt + CAL_I_TOL_MA ||
+        if (!cal_st)
+        {
+          /* Провал оборотов в контрольной точке — окно пропускаем. */
+          if (cal_drift)
+          {
+            calx_hwins = 0u;
+            calx_hsum = 0u;
+            calx_hmax[calx_idx - CAL_NFIT] = 0u;
+          }
+          break;
+        }
+        if (i_ma < tgt - CAL_I_TOL_MA || i_ma > tgt + CAL_I_TOL_MA ||
             e_v <= 0.0f || k < 1e-5f || w < 500.0f)
         {
           calx_hwins = 0u;
