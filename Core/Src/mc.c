@@ -2650,8 +2650,13 @@ static void calx_step(void)
   if (mc_cal_abort_req)
   {
     mc_cal_abort_req = 0u;
-    calx_state = CALX_OFF;
-    calx_clear();
+    /* После PASS (DONE) AX — это только останов выхода: результат
+       калибровки сохраняем, иначе AS уже нечего писать во Flash. */
+    if (calx_state != CALX_DONE)
+    {
+      calx_state = CALX_OFF;
+      calx_clear();
+    }
     calx_stop_seen = 0u;
     calx_trip_seen = 0u;
     return;
