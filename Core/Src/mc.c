@@ -3203,7 +3203,7 @@ static void telemetry(void)
       "\"tg\":%ld,\"rmp\":%ld,\"rs\":%u,\"rn\":%u,\"ht\":%u,"
       "\"uav\":%lu,\"iav\":%lu,\"wav\":%lu,\"west\":%ld,\"ksc\":%lu,\"sp\":%u,\"sps\":%u,\"st\":%u,"
       "\"swant\":%ld,\"sint\":%ld,\"wp\":%ld,\"ff\":%ld,\"sstk\":%lu,"
-      "\"cal\":%u,\"cali\":%lu,\"calpt\":%u,\"calpass\":%u,\"calwhy\":%u,"
+      "\"cal\":%u,\"cali\":%lu,\"calpt\":%u,\"calpass\":%u,\"calwhy\":%u,\"sok\":%u,"
       "\"kl\":\"%s;%s\"}\r\n",
       (long)mc_i_meas, (unsigned long)mc_rms, (unsigned long)mc_pot_raw, (unsigned long)tq_pot_raw,
       (long)mc_rpm_meas, (long)mc_rpm_set,
@@ -3247,6 +3247,7 @@ static void telemetry(void)
       (unsigned)calx_state,
       (unsigned long)((calx_idx < CAL_NPTS) ? calx_i_ma[calx_idx] : 0u),
       (unsigned)calx_idx, (unsigned)calx_pass, (unsigned)calx_fail,
+      (unsigned)calx_save_ok,
       kl1, kl2);
 
     /* Не поместился в буфер — считаем и не отправляем обрезанный кадр. */

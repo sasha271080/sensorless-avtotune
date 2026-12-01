@@ -1,5 +1,5 @@
 /* ==========================================================================
-   ВЕРСИЯ ПАНЕЛИ 2.34     2026-12-02      раздел автонастройки
+   ВЕРСИЯ ПАНЕЛИ 2.35     2026-12-02      раздел автонастройки
 
    1.0  базовая панель: телеметрия, команды, TCP-мост, PG-пинг
    1.1  два графика — обороты и ток, выбор серий, пауза, окно 60 с
@@ -47,10 +47,11 @@
         калибровочные средние uav/iav/wav/st, защиты по энкодеру
         отделены от контура скорости
 
+   2.35 AS показывает результат записи (sok в телеметрии).
    2.34 главная панель восстановлена; AR показывает только свежий отчёт (X-Cal-Age).
    2.33 AP_PASS/STA_SSID вынесены из публичной копии; AR ждёт свежий отчёт.
    2.32 раздел «Автонастройка»: AT/AX/AR/AS из панели, статус и отчёт AR.
-   Открыли файл в Arduino IDE и в шапке видите 2.34 — версия свежая.
+   Открыли файл в Arduino IDE и в шапке видите 2.35 — версия свежая.
    Номер дублируется в панели: строка «диагностика» и /api/info (поле fw).
    ========================================================================== */
 
@@ -104,7 +105,7 @@
  *  НАСТРОЙКИ
  * ========================================================================== */
 
-#define FW_VERSION      "2.34-sens"
+#define FW_VERSION      "2.35-sens"
 
 /* Должно совпадать с WIFI_BAUD в Core/Inc/mc_wifi.h */
 #define LINK_BAUD       460800u
@@ -927,7 +928,7 @@ async function poll(){
       return;
     }
     st=j; render(j);
-    if($('calSt')&&j.cal!==undefined){ $('calSt').textContent='калибровка: '+j.cal+' · точка '+(j.calpt!==undefined?j.calpt:'—')+' · цель '+(j.cali!==undefined?j.cali:'—')+' мА'+(j.calpass?' · PASS':'')+(j.calwhy?' · why '+j.calwhy:''); }
+    if($('calSt')&&j.cal!==undefined){ $('calSt').textContent='калибровка: '+j.cal+' · точка '+(j.calpt!==undefined?j.calpt:'—')+' · цель '+(j.cali!==undefined?j.cali:'—')+' мА'+(j.calpass?' · PASS':'')+(j.calwhy?' · why '+j.calwhy:'')+(j.sok?' · AS сохранено':''); }
     if(csvOn && csvRows.length<20000){
       var ic0=icnt();
       /* В каждой строке не только данные, но и действующие настройки:
@@ -1192,7 +1193,7 @@ $('rvGo').onclick=function(){ rvSend($('rv').value); };
 $('rvMode').onclick=function(){ rvSend($('rv').value); };
     if($('calAt'))$('calAt').onclick=function(){cmd('AT');};
     if($('calAx'))$('calAx').onclick=function(){cmd('AX');};
-    if($('calAs'))$('calAs').onclick=function(){ if(st&&st.on){ $('calOut').textContent='AS: сначала остановите мотор'; return; } cmd('AS'); };
+    if($('calAs'))$('calAs').onclick=function(){ if(st&&st.on){ $('calOut').textContent='AS: сначала остановите мотор'; return; } cmd('AS'); $('calOut').textContent='AS: отправлено, ждём…'; setTimeout(function(){ $('calOut').textContent=(st&&st.sok)?'AS: сохранено во Flash':'AS: не сохранилось (нет PASS или Flash)'; },1500); };
     if($('calRep'))$('calRep').onclick=async function(){ $('calOut').textContent='…'; if(!(await cmd('AR'))){ $('calOut').textContent='AR: нет связи'; return; } var t0=Date.now(); while(Date.now()-t0<3000){ await new Promise(function(rr){setTimeout(rr,150);}); try{ var rc=await fetch('/api/cal',{cache:'no-store'}); var ag=Number(rc.headers.get('X-Cal-Age')); var tx=await rc.text(); if(rc.ok && tx!=='{}' && tx.length>2 && Number.isFinite(ag) && ag<=3000){ $('calOut').textContent=tx; return; } }catch(e){} } $('calOut').textContent='нет свежего отчёта'; };
 /* Пока палец на ползунке и 2,5 с после, кадр его не перебивает —
    иначе значение откатывалось к потенциометру, и «Задать» отправлял
