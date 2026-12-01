@@ -133,9 +133,9 @@ void mc_cmd_parse(const uint8_t *buf, uint32_t len)
      и передачу кадров, и приём команд с беспроводного порта. */
   if (match(buf, len, "WE", 2) && len >= 3) { wifi_enable = (buf[2] == '1'); return; }
 
-  if (match(buf, len, "TE", 2) && len >= 3) { thermal_enable = (buf[2] == '1'); return; }
-  if (match(buf, len, "ME", 2) && len >= 3) { max_enable     = (buf[2] == '1'); return; }
-  if (match(buf, len, "HW", 2) && len >= 3) { hw_enable      = (buf[2] == '1'); return; }
+  if (match(buf, len, "TE", 2) && len >= 3) { if (!mc_cal_busy()) thermal_enable = (buf[2] == '1'); return; }
+  if (match(buf, len, "ME", 2) && len >= 3) { if (!mc_cal_busy()) max_enable     = (buf[2] == '1'); return; }
+  if (match(buf, len, "HW", 2) && len >= 3) { if (!mc_cal_busy()) hw_enable      = (buf[2] == '1'); return; }
   /* ADxxx — задержка авторазблокировки после старта, мс (0 = только UL1) */
   if (match(buf, len, "AD", 2) && parse_u32(buf, len, 2, &v)) { if (v >= 0 && v <= 60000) arm_delay_ms = (uint32_t)v; return; }
 
@@ -144,7 +144,7 @@ void mc_cmd_parse(const uint8_t *buf, uint32_t len)
      6000  — один-два периода, минимальная задержка измерения. */
   if (match(buf, len, "EW", 2) && parse_u32(buf, len, 2, &v))
   { if (v >= 1000 && v <= 60000) enc_win_us = (uint32_t)v; return; }
-  if (match(buf, len, "TL", 2) && len >= 3) { torque_limit   = (buf[2] == '1'); return; }
+  if (match(buf, len, "TL", 2) && len >= 3) { if (!mc_cal_busy()) torque_limit = (buf[2] == '1'); return; }
 
   /* BTxxx — длительность форсажа при набросе нагрузки, мс (0=выкл, 100..5000) */
   if (match(buf, len, "BT", 2) && parse_u32(buf, len, 2, &v))
@@ -152,14 +152,14 @@ void mc_cmd_parse(const uint8_t *buf, uint32_t len)
 
   /* SSxxx — «цифровой конденсатор»: скорость нарастания ШИМ */
   if (match(buf, len, "SS", 2) && parse_u32(buf, len, 2, &v))
-  { if (v >= 1 && v <= 100) ss_step = (uint32_t)v; return; }
+  { if (mc_cal_busy()) return; if (v >= 1 && v <= 100) ss_step = (uint32_t)v; return; }
 
   /* RUxxx / RDxxx — скорость разгона и торможения уставки */
   if (match(buf, len, "RU", 2) && parse_u32(buf, len, 2, &v))
-  { if (v >= 1 && v <= 100) ramp_step_up = (uint32_t)v; return; }
+  { if (mc_cal_busy()) return; if (v >= 1 && v <= 100) ramp_step_up = (uint32_t)v; return; }
 
   if (match(buf, len, "RD", 2) && parse_u32(buf, len, 2, &v))
-  { if (v >= 1 && v <= 100) ramp_step_down = (uint32_t)v; return; }
+  { if (mc_cal_busy()) return; if (v >= 1 && v <= 100) ramp_step_down = (uint32_t)v; return; }
 
   /* UVxxx — напряжение сети для пересчёта напряжения на двигателе */
   if (match(buf, len, "UV", 2) && parse_u32(buf, len, 2, &v))
@@ -170,6 +170,7 @@ void mc_cmd_parse(const uint8_t *buf, uint32_t len)
      отвергнет, и человек не поймёт, почему обороты не поехали. */
   if (match(buf, len, "RV", 2) && parse_u32(buf, len, 2, &v))
   {
+    if (mc_cal_busy()) return;
     if (v >= (int32_t)rpm_lo && v <= (int32_t)rpm_hi) { rpm_virt = (uint32_t)v; rpm_virt_sw = 1; }
     return;
   }
@@ -179,10 +180,12 @@ void mc_cmd_parse(const uint8_t *buf, uint32_t len)
      оказаться выше RH, иначе задатчик даст отрицательный размах. */
   if (match(buf, len, "RL", 2) && parse_u32(buf, len, 2, &v))
   {
+    if (mc_cal_busy()) return;
     if (v >= RPM_MIN && v <= (int32_t)rpm_hi - 100) { rpm_lo = (uint32_t)v; return; }
   }
   if (match(buf, len, "RH", 2) && parse_u32(buf, len, 2, &v))
   {
+    if (mc_cal_busy()) return;
     if (v <= RPM_MAX && v >= (int32_t)rpm_lo + 100) { rpm_hi = (uint32_t)v; return; }
   }
 
@@ -373,14 +376,14 @@ void mc_cmd_parse(const uint8_t *buf, uint32_t len)
     {
       case 'j': json_mode = 1; break;
       case 'o': json_mode = 0; break;
-      case '0': current_prot_mode = 0; break;   /* рабочий  */
-      case '1': current_prot_mode = 1; break;   /* отладка  */
-      case '2': current_prot_mode = 2; break;   /* тест     */
-      case '3': current_prot_mode = 3; break;   /* тяговый  */
-      case 'a': pid_auto = 1; break;
-      case 'm': pid_auto = 0; break;
-      case 'r': pid_ripple = 1; break;
-      case 's': pid_ripple = 0; break;
+      case '0': if (!mc_cal_busy()) current_prot_mode = 0; break;   /* рабочий  */
+      case '1': if (!mc_cal_busy()) current_prot_mode = 1; break;   /* отладка  */
+      case '2': if (!mc_cal_busy()) current_prot_mode = 2; break;   /* тест     */
+      case '3': if (!mc_cal_busy()) current_prot_mode = 3; break;   /* тяговый  */
+      case 'a': if (!mc_cal_busy()) pid_auto = 1; break;
+      case 'm': if (!mc_cal_busy()) pid_auto = 0; break;
+      case 'r': if (!mc_cal_busy()) pid_ripple = 1; break;
+      case 's': if (!mc_cal_busy()) pid_ripple = 0; break;
       case 'w': mc_cfg_save_req = 1; break;     /* НЕ пишем Flash из ISR */
       default: break;
     }

@@ -2585,12 +2585,22 @@ static void calx_report(void)
     (unsigned)calx_state, (unsigned)calx_idx, (unsigned long)tgt,
     (unsigned)calx_pass, (unsigned)calx_fail, (unsigned long)left,
     (unsigned)calx_save_ok);
-  for (uint32_t i = 0; i < CAL_NPTS && n > 0 && n < (int)sizeof(zbuf) - 80; i++)
-    n += snprintf(zbuf + n, sizeof(zbuf) - n, "%s%ld", i ? "," : "",
-                  (long)calx_k_uv[i]);
-  n += snprintf(zbuf + n, sizeof(zbuf) - n, "],\"err\":[%u,%u],\"emax\":[%u,%u]}}\r\n",
-                (unsigned)calx_err_pm[0], (unsigned)calx_err_pm[1],
-                (unsigned)calx_hmax[0], (unsigned)calx_hmax[1]);
+  if (n < 0 || n >= (int)sizeof(zbuf)) { mc_cal_dump_req = 0u; return; }
+  for (uint32_t i = 0; i < CAL_NPTS; i++)
+  {
+    int m = snprintf(zbuf + n, sizeof(zbuf) - n, "%s%ld", i ? "," : "",
+                     (long)calx_k_uv[i]);
+    if (m < 0 || m >= (int)sizeof(zbuf) - n) { mc_cal_dump_req = 0u; return; }
+    n += m;
+  }
+  {
+    int m = snprintf(zbuf + n, sizeof(zbuf) - n,
+                     "],\"err\":[%u,%u],\"emax\":[%u,%u]}}\r\n",
+                     (unsigned)calx_err_pm[0], (unsigned)calx_err_pm[1],
+                     (unsigned)calx_hmax[0], (unsigned)calx_hmax[1]);
+    if (m < 0 || m >= (int)sizeof(zbuf) - n) { mc_cal_dump_req = 0u; return; }
+    n += m;
+  }
 
   if (n > 0 && n < (int)sizeof(zbuf))
   {
@@ -2619,19 +2629,27 @@ static void calx_step(void)
   if (mc_cal_start_req)
   {
     mc_cal_start_req = 0u;
-    if (calx_state == CALX_OFF && mc_inverter_on && mc_trip == TRIP_NONE)
+    if (calx_state == CALX_OFF)
     {
-      calx_clear();
-      calx_state = CALX_CHECK;
-      calx_t0 = HAL_GetTick();
-      calx_stop_seen = 0u;
-      calx_last_seq = cal_seq;   /* начинать только с нового окна */
-      cal_n = 0u;                /* прежнее частичное окно не в счёт */
-    }
-    else if (calx_state == CALX_OFF)
-    {
-      calx_fail = 6u;            /* старт отклонён: инвертор/авария */
-      calx_state = CALX_FAIL;
+      if (!mc_inverter_on || mc_trip != TRIP_NONE)
+      {
+        calx_fail = 6u;          /* старт отклонён: инвертор/авария */
+        calx_state = CALX_FAIL;
+      }
+      else if (current_prot_mode == 2u || current_prot_mode == 3u)
+      {
+        calx_fail = 7u;          /* тест/тяга: защиты ослаблены */
+        calx_state = CALX_FAIL;
+      }
+      else
+      {
+        calx_clear();
+        calx_state = CALX_CHECK;
+        calx_t0 = HAL_GetTick();
+        calx_stop_seen = 0u;
+        calx_last_seq = cal_seq;   /* начинать только с нового окна */
+        cal_n = 0u;                /* прежнее частичное окно не в счёт */
+      }
     }
   }
   if (mc_cal_save_req)
@@ -2667,8 +2685,9 @@ static void calx_step(void)
   {
     case CALX_CHECK:
       if ((HAL_GetTick() - calx_t0) > CAL_TMO_MS) { calx_fail = 3u; calx_state = CALX_FAIL; break; }
-      if (!mc_inverter_on || mc_trip != TRIP_NONE) { calx_fail = 1u; calx_state = CALX_FAIL; break; }
-      if (spd_src != 0u) { calx_state = CALX_FAIL; break; }  /* нужен энкодер */
+      if (!mc_inverter_on || mc_trip != TRIP_NONE || calx_stop_seen)
+      { calx_fail = 1u; calx_state = CALX_FAIL; break; }
+      if (spd_src != 0u) { calx_fail = 2u; calx_state = CALX_FAIL; break; }  /* нужен энкодер */
       if (mc_rpm_enc < 500) break;                           /* ждём оборотов */
       calx_state = CALX_WAIT;
       calx_t0 = HAL_GetTick();
@@ -3006,6 +3025,7 @@ static int32_t est_rpm(int32_t u, int32_t i_cnt)
 static uint32_t telem_frames = 0u;
 static uint32_t usb_tx_ok     = 0u;
 static uint32_t usb_busy      = 0u;
+static uint32_t telem_fmt_over = 0u;   /* кадр не поместился в sbuf[1024] */
 
 static void telemetry(void)
 {
@@ -3060,7 +3080,7 @@ static void telemetry(void)
       "\"trate\":%lu,\"timax\":%lu,\"tfloor\":%lu,\"thold\":%lu,"
       "\"iref\":%ld,\"duty\":%lu,\"trip\":%u,\"kp\":%ld,\"ki\":%ld,\"kd\":%ld,"
       "\"kpu\":%ld,\"kiu\":%ld,\"kdu\":%ld,\"kpm\":%ld,\"kdm\":%ld,"
-      "\"cikp\":%ld,\"ciki\":%ld,\"ovr\":%lu,\"tfr\":%lu,\"uok\":%lu,\"ubs\":%lu,\"esp\":%lu,\"eduty\":%lu,"
+      "\"cikp\":%ld,\"ciki\":%ld,\"ovr\":%lu,\"tfr\":%lu,\"uok\":%lu,\"ubs\":%lu,\"tfo\":%lu,\"esp\":%lu,\"eduty\":%lu,"
       "\"eg\":%lu,\"eok\":%lu,"
       "\"bst\":%u,\"bt\":%lu,"
       "\"wtx\":%lu,\"wdr\":%lu,\"wrx\":%lu,\"won\":%u,"
@@ -3095,6 +3115,7 @@ static void telemetry(void)
       (long)kp_mul, (long)kd_mul,
       (long)ci_kp, (long)ci_ki, (unsigned long)adc_overrun,
       (unsigned long)telem_frames, (unsigned long)usb_tx_ok, (unsigned long)usb_busy,
+      (unsigned long)telem_fmt_over,
       (unsigned long)enc_spread_pct(), (unsigned long)mc_get_enc_duty(),
       (unsigned long)mc_get_enc_glitch(), (unsigned long)mc_get_enc_good(),
       (unsigned)(boost_us > 0 && boost_us < boost_time_ms * 1000u),
@@ -3111,6 +3132,9 @@ static void telemetry(void)
       (unsigned)calx_state,
       (unsigned long)((calx_idx < CAL_NPTS) ? calx_i_ma[calx_idx] : 0u),
       kl1, kl2);
+
+    /* Не поместился в буфер — считаем и не отправляем обрезанный кадр. */
+    if (len < 0 || len >= (int)sizeof(sbuf[0])) telem_fmt_over++;
 
     if (len > 0 && len < (int)sizeof(sbuf[0]))
     {

@@ -1,5 +1,5 @@
 /* ==========================================================================
-   ВЕРСИЯ ПАНЕЛИ 2.30     2026-11-30      ветка feature/dashboard-parity
+   ВЕРСИЯ ПАНЕЛИ 2.31     2026-11-30      ветка feature/dashboard-parity
 
    1.0  базовая панель: телеметрия, команды, TCP-мост, PG-пинг
    1.1  два графика — обороты и ток, выбор серий, пауза, окно 60 с
@@ -47,7 +47,7 @@
         калибровочные средние uav/iav/wav/st, защиты по энкодеру
         отделены от контура скорости
 
-   Открыли файл в Arduino IDE и в шапке видите 2.30 — версия свежая.
+   Открыли файл в Arduino IDE и в шапке видите 2.31 — версия свежая.
    Номер дублируется в панели: строка «диагностика» и /api/info (поле fw).
    ========================================================================== */
 
@@ -101,7 +101,7 @@
  *  НАСТРОЙКИ
  * ========================================================================== */
 
-#define FW_VERSION      "2.30-sens"
+#define FW_VERSION      "2.31-sens"
 
 /* Должно совпадать с WIFI_BAUD в Core/Inc/mc_wifi.h */
 #define LINK_BAUD       460800u
@@ -920,7 +920,7 @@ async function poll(){
         (j.cls/ic0).toFixed(2), (j.cn/ic0).toFixed(2),
         j.tcap, j.tband, j.tdz, j.trate,
         (j.timax/ic0).toFixed(2), (j.tfloor/ic0).toFixed(2), j.thold,
-        j.kp, j.ki, j.kd, (j.tqp!==undefined?j.tqp:''), lastUp, (j.on_sw!==undefined?j.on_sw:''), (j.tg!==undefined?j.tg:''), (j.rmp!==undefined?j.rmp:''), (j.rs!==undefined?j.rs:''), (j.rn!==undefined?j.rn:''), (j.ht!==undefined?j.ht:''), (j.uav!==undefined?j.uav:''), (j.uav!==undefined?(j.iav/ic0).toFixed(2):''), (j.wav!==undefined?j.wav:''), (j.west!==undefined?j.west:''), (j.ksc!==undefined?(j.ksc/1000).toFixed(3):''), (j.sp!==undefined?j.sp:''), (j.st!==undefined?j.st:''), (j.swant!==undefined?(j.swant/ic0).toFixed(3):''), (j.sint!==undefined?j.sint:''), (j.wp!==undefined?(j.wp/ic0).toFixed(3):''), (j.ff!==undefined?(j.ff/ic0).toFixed(3):''), (j.tfr!==undefined?j.tfr:''), (j.uok!==undefined?j.uok:''), (j.ubs!==undefined?j.ubs:''), (j.wtx!==undefined?j.wtx:''), (j.wdr!==undefined?j.wdr:''), (j.kl||''), lastCl].join(',')+'\n');
+        j.kp, j.ki, j.kd, (j.tqp!==undefined?j.tqp:''), lastUp, (j.on_sw!==undefined?j.on_sw:''), (j.tg!==undefined?j.tg:''), (j.rmp!==undefined?j.rmp:''), (j.rs!==undefined?j.rs:''), (j.rn!==undefined?j.rn:''), (j.ht!==undefined?j.ht:''), (j.uav!==undefined?j.uav:''), (j.uav!==undefined?(j.iav/ic0).toFixed(2):''), (j.wav!==undefined?j.wav:''), (j.west!==undefined?j.west:''), (j.ksc!==undefined?(j.ksc/1000).toFixed(3):''), (j.sp!==undefined?j.sp:''), (j.st!==undefined?j.st:''), (j.swant!==undefined?(j.swant/ic0).toFixed(3):''), (j.sint!==undefined?j.sint:''), (j.wp!==undefined?(j.wp/ic0).toFixed(3):''), (j.ff!==undefined?(j.ff/ic0).toFixed(3):''), (j.tfr!==undefined?j.tfr:''), (j.uok!==undefined?j.uok:''), (j.ubs!==undefined?j.ubs:''), (j.wtx!==undefined?j.wtx:''), (j.wdr!==undefined?j.wdr:''), (j.cal!==undefined?j.cal:''), (j.cali!==undefined?j.cali:''), (j.kl||''), lastCl].join(',')+'\n');
     }
     if(h==='ok'){ link(true,'STM32: онлайн'); dim(false); pushHist(j); }
     else { link(false,'STM32: молчит '+Math.round(age/1000)+' с'); dim(true); }
@@ -1316,7 +1316,7 @@ $('csvBtn').onclick=function(){
   $('csvBtn').textContent='Записать CSV'; $('csvBtn').classList.remove('on');
   var head='t,rpm,rpm_set,cur_a,rms_a,duty_pct,mv,p_w,trip,'+
            'iref_a,cl_cur_a,limit,bst,pot,on,ul,prot,tq,ol,auto,kpu,kiu,kdu,eg,eok,esp,eduty,ovr,'+
-           'fr,fd,sl,ss,ru,rd,uv,bt,cp,ci,cl_a,cn_a,tc,tb,tz,tr,tm_a,tf_a,ts,kp,ki,kd,tqp,up,on_sw,tg,rmp,rs,rn,ht,uav,iav_a,wav,west,ksc,sp,st,swant_a,sint,wp_a,ff_a,tfr,uok,ubs,wtx,wdr,kl,cmd\n';
+           'fr,fd,sl,ss,ru,rd,uv,bt,cp,ci,cl_a,cn_a,tc,tb,tz,tr,tm_a,tf_a,ts,kp,ki,kd,tqp,up,on_sw,tg,rmp,rs,rn,ht,uav,iav_a,wav,west,ksc,sp,st,swant_a,sint,wp_a,ff_a,tfr,uok,ubs,wtx,wdr,cal,cali,kl,cmd\n';
   var blob=new Blob([head+csvRows.join('')],{type:'text/csv;charset=utf-8'});
   var a=document.createElement('a');
   a.href=URL.createObjectURL(blob);
