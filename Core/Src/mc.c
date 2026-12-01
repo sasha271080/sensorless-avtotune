@@ -2345,10 +2345,11 @@ static void zones_dump(void)
    В кадр уходят средние и признак st: 1 — за окно U, I и обороты почти
    не менялись, точка пригодна для подгонки; 0 — переходный процесс.
    Считаются свои суммы, счётчики и min/max — на контур не влияет. */
-#define CAL_N 10u
+#define CAL_WIN_MS 1000u   /* окно стабильности по времени, не по числу кадров */
 static uint32_t cal_su, cal_si, cal_sw;
 static uint32_t cal_u_lo, cal_u_hi, cal_i_lo, cal_i_hi, cal_w_lo, cal_w_hi;
-static uint8_t  cal_n;
+static uint16_t cal_n;
+static uint32_t cal_t0;                   /* начало окна, мс */
 static uint32_t cal_seq;                  /* номер завершённого окна */
 static uint32_t cal_u, cal_i, cal_w;      /* средние за последнее окно */
 static uint8_t  cal_st;                   /* 1 = точка установившаяся */
@@ -2359,6 +2360,7 @@ static void cal_accum(uint32_t u, uint32_t i, int32_t w)
 
   if (cal_n == 0u)
   {
+    cal_t0 = HAL_GetTick();
     cal_su = cal_si = cal_sw = 0u;
     cal_u_lo = cal_u_hi = u;
     cal_i_lo = cal_i_hi = i;
@@ -2371,12 +2373,13 @@ static void cal_accum(uint32_t u, uint32_t i, int32_t w)
   if (i > cal_i_hi)  { cal_i_hi = i; }
   if (ww < cal_w_lo) { cal_w_lo = ww; }
   if (ww > cal_w_hi) { cal_w_hi = ww; }
+  cal_n++;
 
-  if (++cal_n >= CAL_N)
+  if ((HAL_GetTick() - cal_t0) >= CAL_WIN_MS)
   {
-    cal_u = cal_su / CAL_N;
-    cal_i = cal_si / CAL_N;
-    cal_w = cal_sw / CAL_N;
+    cal_u = cal_su / cal_n;
+    cal_i = cal_si / cal_n;
+    cal_w = cal_sw / cal_n;
     /* Пороги «на глаз» по данным прогонов: обороты ±20, ток ±40 отсчётов
        (≈0,05 А), напряжение ±1 В. Шире — уже не установившийся режим. */
     cal_st = ((cal_w_hi - cal_w_lo) <= 20u) &&
@@ -2445,6 +2448,10 @@ static uint32_t calx_last_seq = 0u;    /* последнее обработан�
 static uint32_t calx_t0 = 0u;          /* начало текущей точки, мс */
 static uint8_t  calx_hwins = 0u;       /* принятых окон контрольной точки */
 static uint32_t calx_hsum = 0u;        /* сумма ошибок контрольной, промилле */
+static uint8_t  calx_hmax[CAL_NHOLD];  /* максимум ошибки контрольной, промилле */
+static uint8_t  calx_fail = 0u;        /* причина FAIL: 1 авария, 2 режим,
+                                          3 таймаут, 4 fit, 5 holdout */
+static uint8_t  calx_save_ok = 0u;     /* результат последнего AS */
 
 volatile uint8_t mc_cal_start_req = 0u;
 volatile uint8_t mc_cal_abort_req = 0u;
@@ -2473,6 +2480,9 @@ static void calx_clear(void)
   calx_t0 = 0u;
   calx_hwins = 0u;
   calx_hsum = 0u;
+  calx_fail = 0u;
+  calx_save_ok = 0u;
+  for (uint32_t i = 0; i < CAL_NHOLD; i++) calx_hmax[i] = 0u;
   for (uint32_t i = 0; i < CAL_NPTS; i++) calx_k_uv[i] = 0;
   for (uint32_t i = 0; i < CAL_NHOLD; i++) calx_err_pm[i] = 0u;
 }
@@ -2540,25 +2550,46 @@ static void calx_save(void)
   f.PageAddress = CAL_FLASH_ADDR;
   f.NbPages     = 1;
   HAL_FLASH_Unlock();
-  HAL_FLASHEx_Erase(&f, &err);
-  for (uint32_t i = 0; i < (sizeof(CalBlob_t) + 3u) / 4u; i++)
-    HAL_FLASH_Program(FLASH_TYPEPROGRAM_WORD, CAL_FLASH_ADDR + i * 4u,
-                      ((const uint32_t *)&b)[i]);
+  HAL_StatusTypeDef st = HAL_FLASHEx_Erase(&f, &err);
+  if (st == HAL_OK)
+  {
+    for (uint32_t i = 0; i < (sizeof(CalBlob_t) + 3u) / 4u; i++)
+      if (HAL_FLASH_Program(FLASH_TYPEPROGRAM_WORD, CAL_FLASH_ADDR + i * 4u,
+                            ((const uint32_t *)&b)[i]) != HAL_OK)
+      {
+        st = HAL_ERROR;
+        break;
+      }
+  }
   HAL_FLASH_Lock();
+
+  /* Обратное чтение: AS считается успешным только если во Flash лежит
+     ровно записанный blob с верной CRC. */
+  {
+    const CalBlob_t *chk = (const CalBlob_t *)CAL_FLASH_ADDR;
+    calx_save_ok = (st == HAL_OK && chk->magic == CAL_MAGIC &&
+                    chk->n == CAL_NPTS && chk->crc == calx_crc(chk)) ? 1u : 0u;
+  }
 }
 
 static void calx_report(void)
 {
   uint32_t tgt = (calx_idx < CAL_NPTS) ? calx_i_ma[calx_idx] : 0u;
+  uint32_t now = HAL_GetTick();
+  uint32_t left = (calx_t0 != 0u && (now - calx_t0) < CAL_TMO_MS)
+                    ? (CAL_TMO_MS - (now - calx_t0)) : 0u;
   int n = snprintf(zbuf, sizeof(zbuf),
-    "{\"cal\":{\"st\":%u,\"pt\":%u,\"target_ma\":%lu,\"pass\":%u,\"k\":[",
+    "{\"cal\":{\"st\":%u,\"pt\":%u,\"target_ma\":%lu,\"pass\":%u,\"why\":%u,"
+    "\"left_ms\":%lu,\"sok\":%u,\"k\":[",
     (unsigned)calx_state, (unsigned)calx_idx, (unsigned long)tgt,
-    (unsigned)calx_pass);
-  for (uint32_t i = 0; i < CAL_NPTS && n > 0 && n < (int)sizeof(zbuf) - 48; i++)
+    (unsigned)calx_pass, (unsigned)calx_fail, (unsigned long)left,
+    (unsigned)calx_save_ok);
+  for (uint32_t i = 0; i < CAL_NPTS && n > 0 && n < (int)sizeof(zbuf) - 80; i++)
     n += snprintf(zbuf + n, sizeof(zbuf) - n, "%s%ld", i ? "," : "",
                   (long)calx_k_uv[i]);
-  n += snprintf(zbuf + n, sizeof(zbuf) - n, "],\"err\":[%u,%u]}}\r\n",
-                (unsigned)calx_err_pm[0], (unsigned)calx_err_pm[1]);
+  n += snprintf(zbuf + n, sizeof(zbuf) - n, "],\"err\":[%u,%u],\"emax\":[%u,%u]}}\r\n",
+                (unsigned)calx_err_pm[0], (unsigned)calx_err_pm[1],
+                (unsigned)calx_hmax[0], (unsigned)calx_hmax[1]);
 
   if (n > 0 && n < (int)sizeof(zbuf))
   {
@@ -2606,6 +2637,7 @@ static void calx_step(void)
        calx_state == CALX_HOLD) &&
       (!mc_inverter_on || mc_trip != TRIP_NONE))
   {
+    calx_fail = 1u;
     calx_state = CALX_FAIL;
     return;
   }
@@ -2616,6 +2648,7 @@ static void calx_step(void)
        calx_state == CALX_COLLECT || calx_state == CALX_HOLD) &&
       (spd_src != 0u || tq_mode || ol_mode))
   {
+    calx_fail = 2u;
     calx_state = CALX_FAIL;
     return;
   }
@@ -2623,7 +2656,7 @@ static void calx_step(void)
   switch (calx_state)
   {
     case CALX_CHECK:
-      if ((HAL_GetTick() - calx_t0) > CAL_TMO_MS) { calx_state = CALX_FAIL; break; }
+      if ((HAL_GetTick() - calx_t0) > CAL_TMO_MS) { calx_fail = 3u; calx_state = CALX_FAIL; break; }
       if (!mc_inverter_on || mc_trip != TRIP_NONE) { calx_state = CALX_FAIL; break; }
       if (spd_src != 0u) { calx_state = CALX_FAIL; break; }  /* нужен энкодер */
       if (mc_rpm_enc < 500) break;                           /* ждём оборотов */
@@ -2634,7 +2667,7 @@ static void calx_step(void)
     case CALX_WAIT:
     case CALX_COLLECT:
     {
-      if ((HAL_GetTick() - calx_t0) > CAL_TMO_MS) { calx_state = CALX_FAIL; break; }
+      if ((HAL_GetTick() - calx_t0) > CAL_TMO_MS) { calx_fail = 3u; calx_state = CALX_FAIL; break; }
       if (cal_seq == calx_last_seq) break;   /* это окно уже смотрели */
       calx_last_seq = cal_seq;
       {
@@ -2678,7 +2711,7 @@ static void calx_step(void)
       for (uint32_t i = 1u; i < CAL_NFIT; i++)
         if (calx_k_uv[i] < calx_k_uv[i - 1u] -
             calx_k_uv[i - 1u] * CAL_K_MONO_PCT / 100) ok = 0u;
-      if (!ok) { calx_state = CALX_FAIL; break; }
+      if (!ok) { calx_fail = 4u; calx_state = CALX_FAIL; break; }
       calx_idx = CAL_NFIT;
       calx_state = CALX_HOLD;
       calx_t0 = HAL_GetTick();
@@ -2687,7 +2720,7 @@ static void calx_step(void)
 
     case CALX_HOLD:
     {
-      if ((HAL_GetTick() - calx_t0) > CAL_TMO_MS) { calx_state = CALX_FAIL; break; }
+      if ((HAL_GetTick() - calx_t0) > CAL_TMO_MS) { calx_fail = 3u; calx_state = CALX_FAIL; break; }
       if (cal_seq == calx_last_seq) break;   /* это окно уже смотрели */
       calx_last_seq = cal_seq;
       {
@@ -2707,8 +2740,31 @@ static void calx_step(void)
         {
           float pred = e_v / k;
           int32_t err = (int32_t)((pred > w ? pred - w : w - pred) * 1000.0f / w);
+          uint8_t e8 = (uint8_t)(err > 255 ? 255 : err);
           calx_hwins++;
-          calx_hsum += (uint32_t)(err > 255 ? 255 : err);
+          calx_hsum += e8;
+          if (e8 > calx_hmax[calx_idx - CAL_NFIT])
+            calx_hmax[calx_idx - CAL_NFIT] = e8;
+        }
+        if (calx_hwins >= CAL_WINS)
+        {
+          calx_err_pm[calx_idx - CAL_NFIT] = (uint8_t)(calx_hsum / CAL_WINS);
+          calx_hwins = 0u;
+          calx_hsum = 0u;
+          calx_idx++;
+          calx_t0 = HAL_GetTick();
+          if (calx_idx >= CAL_NPTS)
+          {
+            /* Средняя и максимум по каждой контрольной точке: одно удачное
+               окно не должно давать PASS при плохом другом. */
+            calx_pass = (calx_err_pm[0] <= CAL_ERR_MAX_PM &&
+                         calx_err_pm[1] <= CAL_ERR_MAX_PM &&
+                         calx_hmax[0]   <= CAL_ERR_MAX_PM &&
+                         calx_hmax[1]   <= CAL_ERR_MAX_PM) ? 1u : 0u;
+            if (!calx_pass) calx_fail = 5u;
+            if (calx_pass) calx_use_model();
+            calx_state = calx_pass ? CALX_DONE : CALX_FAIL;
+          }
         }
         if (calx_hwins >= CAL_WINS)
         {
@@ -2734,6 +2790,12 @@ static void calx_step(void)
     default:
       break;
   }
+}
+
+uint8_t mc_cal_busy(void)
+{
+  return (calx_state == CALX_CHECK || calx_state == CALX_WAIT ||
+          calx_state == CALX_COLLECT || calx_state == CALX_HOLD) ? 1u : 0u;
 }
 
 /* --- Оценщик оборотов без датчика -------------------------------------
@@ -2954,6 +3016,16 @@ static uint32_t usb_busy      = 0u;
 static void telemetry(void)
 {
   mc_rms = (uint32_t)sqrtf((float)mc_rms_sq);
+
+  /* Калибровка не должна зависеть от формата кадра и от выгрузок зон/лога:
+     окно и автомат считаются всегда, до ветки json_mode. */
+  {
+    uint32_t cal_mv = (uint32_t)(((uint64_t)mc_duty * line_voltage * 141ULL) / 1000ULL / 100ULL);
+    int32_t  cal_iv = (mc_i_meas < 0) ? -mc_i_meas : mc_i_meas;
+    cal_accum(cal_mv, (uint32_t)cal_iv, mc_rpm_meas);
+    calx_step();
+  }
+
   if (json_mode)
   {
     if (mc_zone_dump_req) { zones_dump(); return; }
@@ -2976,9 +3048,6 @@ static void telemetry(void)
 
     int32_t west;
     {
-      int32_t iv = (mc_i_meas < 0) ? -mc_i_meas : mc_i_meas;
-      cal_accum(motor_v, (uint32_t)iv, mc_rpm_meas);
-      calx_step();      /* автомат автонастройки: окно, точки, fit, отчёт */
       west = mc_rpm_est;      /* считается в контуре, здесь только читаем */
     }
 

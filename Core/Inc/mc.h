@@ -224,6 +224,7 @@ extern volatile uint8_t  mc_cal_start_req;   /* AT: начать автонас�
 extern volatile uint8_t  mc_cal_abort_req;   /* AX: прервать             */
 extern volatile uint8_t  mc_cal_save_req;    /* AS: сохранить модель     */
 extern volatile uint8_t  mc_cal_dump_req;    /* AR: отчёт                */
+uint8_t  mc_cal_busy(void);                  /* 1 = идёт сбор, режим зафиксирован */
 extern volatile uint8_t  mc_trip_log_req;   /* запрос журнала аварий (EL) */
 
 /* ==========================================================================

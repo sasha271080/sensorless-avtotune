@@ -191,6 +191,7 @@ void mc_cmd_parse(const uint8_t *buf, uint32_t len)
      обычный режим и мотор дёрнулся бы на пуске. */
   if (match(buf, len, "OL", 2) && len >= 3)
   {
+    if (mc_cal_busy()) return;      /* режим зафиксирован на время сбора */
     if (buf[2] == '1') { ol_mode = 1; ol_duty = 0; ol_pot = 0; }
     else               { ol_mode = 0; ol_duty = 0; }
     return;
@@ -212,6 +213,7 @@ void mc_cmd_parse(const uint8_t *buf, uint32_t len)
      Взаимоисключающ с OL: там контуров нет вообще. */
   if (match(buf, len, "TQ", 2) && len >= 3)
   {
+    if (mc_cal_busy()) return;      /* режим зафиксирован на время сбора */
     if (buf[2] == '1') { tq_mode = 1; ol_mode = 0; ol_duty = 0; }
     else                 tq_mode = 0;
     return;
@@ -223,6 +225,7 @@ void mc_cmd_parse(const uint8_t *buf, uint32_t len)
      скачком, и без сброса ПИД отрабатывает его как настоящую ошибку. */
   if (match(buf, len, "SP", 2) && len >= 3)
   {
+    if (mc_cal_busy()) return;      /* режим зафиксирован на время сбора */
     if (buf[2] >= '0' && buf[2] <= '2')
     {
       uint8_t ns = (uint8_t)(buf[2] - '0');
