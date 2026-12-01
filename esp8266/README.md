@@ -77,7 +77,7 @@
 
 ```cpp
 static const char AP_SSID[] = "MotorCtrl";
-static const char AP_PASS[] = "motor271080";   // не короче 8 символов
+static const char AP_PASS[] = "ваш-пароль";       // не короче 8 символов, задайте свой
 static const char STA_SSID[] = "";             // пусто = только точка доступа
 static const char STA_PASS[] = "";
 #define LINK_BAUD 460800u                      // = WIFI_BAUD в mc_wifi.h
@@ -90,7 +90,7 @@ static const char STA_PASS[] = "";
 ## Как пользоваться
 
 1. Подать питание на STM32 и D1 mini.
-2. Подключиться к Wi-Fi **MotorCtrl** (пароль `motor271080`).
+2. Подключиться к Wi-Fi **MotorCtrl** (пароль — тот, что задали в `AP_PASS`).
 3. Открыть **http://192.168.4.1/** (или `http://motor.local/`).
 4. Дальше — как в PID-тюнере: `Пуск` / `Стоп`, режим защиты, обороты,
    коэффициенты, защиты, сохранение в Flash.

@@ -134,13 +134,13 @@ static const float I_CNT_PER_A = 834.0f;
 
 /* --- Точка доступа. Пароль короче 8 символов ESP8266 не примет. --- */
 static const char AP_SSID[] = "MotorCtrl";
-static const char AP_PASS[] = "motor271080";
+static const char AP_PASS[] = "";
 
 /* --- Домашняя сеть. Пусто = работать только точкой доступа.
        Заполнено = AP+STA, панель доступна и по 192.168.4.1, и по IP роутера.
        ВПИШИТЕ ПАРОЛЬ ниже: без него модуль поднимется точкой доступа, но к
        роутеру не подключится, и в панели будет «STA нет связи». --- */
-static const char STA_SSID[] = "akado_9";
+static const char STA_SSID[] = "";
 static const char STA_PASS[] = "";
 
 /* --- Статический IP в домашней сети: адрес панели не меняется от DHCP.

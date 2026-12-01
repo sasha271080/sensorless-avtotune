@@ -1,5 +1,5 @@
 /* ==========================================================================
-   ВЕРСИЯ ПАНЕЛИ 2.33     2026-12-01      раздел автонастройки
+   ВЕРСИЯ ПАНЕЛИ 2.34     2026-12-02      раздел автонастройки
 
    1.0  базовая панель: телеметрия, команды, TCP-мост, PG-пинг
    1.1  два графика — обороты и ток, выбор серий, пауза, окно 60 с
@@ -47,9 +47,10 @@
         калибровочные средние uav/iav/wav/st, защиты по энкодеру
         отделены от контура скорости
 
+   2.34 главная панель восстановлена; AR показывает только свежий отчёт (X-Cal-Age).
    2.33 AP_PASS/STA_SSID вынесены из публичной копии; AR ждёт свежий отчёт.
    2.32 раздел «Автонастройка»: AT/AX/AR/AS из панели, статус и отчёт AR.
-   Открыли файл в Arduino IDE и в шапке видите 2.33 — версия свежая.
+   Открыли файл в Arduino IDE и в шапке видите 2.34 — версия свежая.
    Номер дублируется в панели: строка «диагностика» и /api/info (поле fw).
    ========================================================================== */
 
@@ -103,7 +104,7 @@
  *  НАСТРОЙКИ
  * ========================================================================== */
 
-#define FW_VERSION      "2.33-sens"
+#define FW_VERSION      "2.34-sens"
 
 /* Должно совпадать с WIFI_BAUD в Core/Inc/mc_wifi.h */
 #define LINK_BAUD       460800u
@@ -321,27 +322,53 @@ var TRIP={1:'перегрузка',2:'пик тока',3:'тепловая',4:'�
 function $(id){return document.getElementById(id)}
 function fmt(v,d){return (v===undefined||v===null||isNaN(v))?'—':Number(v).toFixed(d)}
 function bar(id,p){var e=$(id);e.style.width=Math.max(0,Math.min(100,p))+'%';e.className=p>95?'bad':(p>75?'warn':'');}
-async function cmd(c){
-  /* O-кадры (осциллограф) уходят только по USB: в мост Wi-Fi прошивка их не
-     отдаёт вовсе. Включив 'o' через панель, мы просто перестанем получать
-     телеметрию — поэтому не отправляем и говорим об этом в журнале. */
-  if(c==='o'){
-    addLog('\u2715 o: O-кадры идут только по USB, через Wi-Fi панель ослепнет');
-    return Promise.resolve(false);
-  }
-  var tries=0;
-  return new Promise(function(done){
-    function go(){
-      fetch('/api/cmd?c='+encodeURIComponent(c),{cache:'no-store'}).then(function(r){
-        if(!r.ok) throw 0;
-        addLog('\u2192 '+c); done(true);
-      }).catch(function(){
-        if(++tries<3) setTimeout(go,250);
-        else { addLog('\u2715 '+c+' — нет связи'); done(false); }
-      });
+async function cmd(c){try{await fetch('/api/cmd?c='+encodeURIComponent(c),{cache:'no-store'});}catch(e){}}
+var bs=document.querySelectorAll('button[data-c]');
+for(var i=0;i<bs.length;i++){bs[i].onclick=function(){cmd(this.getAttribute('data-c'))}}
+function rvSend(){ window.rvLockT=Date.now(); cmd('RV'+$('rv').value); }
+$('rvGo').onclick=rvSend;
+$('rvMode').onclick=rvSend;
+/* Пока палец на ползунке и 2,5 с после, кадр телеметрии его не перебивает.
+   Без этого значение откатывалось к заданию мгновенно, и «Задать» нажать
+   не успевали — на полной панели такая защита есть, здесь её не было. */
+$('rv').addEventListener('pointerdown',function(){ window.rvLockT=Date.now(); });
+$('rv').addEventListener('input',function(){ window.rvLockT=Date.now(); $('rvVal').textContent=this.value; });
+
+async function tick(){
+  try{
+    var r=await fetch('/api/data?t='+Date.now(),{cache:'no-store'});
+    var j=await r.json();
+    if(j&&j.rpm!==undefined){
+      $('rpm').textContent=j.rpm;
+      $('set').textContent=j.rpm_set;
+      var clA=((j.cls!==undefined?j.cls:j.cl)||0)/IC, curA=(j.cur||0)/IC, rmsA=(j.rms||0)/IC;
+      $('curA').textContent=fmt(curA,2);
+      $('clA').textContent=fmt(clA,2);
+      bar('iBar', clA>0?curA/clA*100:0);
+      $('duty').textContent=fmt((j.duty||0)/10,1);
+      var dlm=j.dl||0;
+      bar('dBar', dlm>0?((j.duty||0)/(dlm*10)*100):((j.duty||0)/9));
+      $('rmsA').textContent=fmt(rmsA,2)+' А';
+      $('irefA').textContent=fmt((j.iref||0)/IC,2)+' А';
+      /* ПА3 задаёт ток напрямую (в тяге — уставку, в оборотах — предел).
+         Показываем в амперах и полосой относительно порога CL. */
+      var tqA=(j.tqp||0)/IC;
+      $('tqA').textContent=fmt(tqA,2)+' А'+(clA>0?(' / '+fmt(clA,2)):'');
+      bar('tqBar', clA>0?tqA/clA*100:0);
+      $('mvV').textContent=fmt(j.mv,0)+' В';
+      $('pW').textContent=fmt((j.mv||0)*rmsA,0)+' Вт';
+      $('st').textContent=j.on?'ВКЛ':'ВЫКЛ';
+      $('st').style.color=j.on?'var(--ok)':'var(--dim)';
+      $('trip').textContent=j.trip?(TRIP[j.trip]||('код '+j.trip)):'нет';
+      $('trip').style.color=j.trip?'var(--bad)':'var(--ok)';
+      /* Ползунок не трогаем, пока его двигают и 2,5 с после: иначе кадр
+         откатывал его к текущему заданию и «Задать» не успеть. */
+      if(document.activeElement!==$('rv') && (Date.now()-(window.rvLockT||0))>2500)
+        $('rv').value=j.rpm_set;
+      $('rvVal').textContent=$('rv').value;
     }
-    go();
-  });
+  }catch(e){}
+  setTimeout(tick,200);
 }
 tick();
 
@@ -835,19 +862,21 @@ function cmd(c){
      телеметрию — поэтому не отправляем и говорим об этом в журнале. */
   if(c==='o'){
     addLog('\u2715 o: O-кадры идут только по USB, через Wi-Fi панель ослепнет');
-    return;
+    return Promise.resolve(false);
   }
   var tries=0;
-  function go(){
-    fetch('/api/cmd?c='+encodeURIComponent(c),{cache:'no-store'}).then(function(r){
-      if(!r.ok) throw 0;
-      addLog('\u2192 '+c);
-    }).catch(function(){
-      if(++tries<3) setTimeout(go,250);
-      else addLog('\u2715 '+c+' — нет связи');
-    });
-  }
-  go();
+  return new Promise(function(done){
+    function go(){
+      fetch('/api/cmd?c='+encodeURIComponent(c),{cache:'no-store'}).then(function(r){
+        if(!r.ok) throw 0;
+        addLog('\u2192 '+c); done(true);
+      }).catch(function(){
+        if(++tries<3) setTimeout(go,250);
+        else { addLog('\u2715 '+c+' — нет связи'); done(false); }
+      });
+    }
+    go();
+  });
 }
 
 $('armBtn').onclick=function(){ cmd(armed?'UL0':'UL1'); };
@@ -1164,7 +1193,7 @@ $('rvMode').onclick=function(){ rvSend($('rv').value); };
     if($('calAt'))$('calAt').onclick=function(){cmd('AT');};
     if($('calAx'))$('calAx').onclick=function(){cmd('AX');};
     if($('calAs'))$('calAs').onclick=function(){cmd('AS');};
-    if($('calRep'))$('calRep').onclick=async function(){ $('calOut').textContent='…'; await cmd('AR'); var t0=Date.now(); while(Date.now()-t0<3000){ await new Promise(function(rr){setTimeout(rr,150);}); try{ var rc=await fetch('/api/cal',{cache:'no-store'}); var tx=await rc.text(); if(tx && tx!=='{}' && tx.length>2){ $('calOut').textContent=tx; return; } }catch(e){} } $('calOut').textContent='нет отчёта'; };
+    if($('calRep'))$('calRep').onclick=async function(){ $('calOut').textContent='…'; if(!(await cmd('AR'))){ $('calOut').textContent='AR: нет связи'; return; } var t0=Date.now(); while(Date.now()-t0<3000){ await new Promise(function(rr){setTimeout(rr,150);}); try{ var rc=await fetch('/api/cal',{cache:'no-store'}); var ag=Number(rc.headers.get('X-Cal-Age')); var tx=await rc.text(); if(rc.ok && tx!=='{}' && tx.length>2 && Number.isFinite(ag) && ag<=3000){ $('calOut').textContent=tx; return; } }catch(e){} } $('calOut').textContent='нет свежего отчёта'; };
 /* Пока палец на ползунке и 2,5 с после, кадр его не перебивает —
    иначе значение откатывалось к потенциометру, и «Задать» отправлял
    старое число (проблема 17.11). */
@@ -1754,6 +1783,7 @@ static void handleCal()
 {
   web.sendHeader("Cache-Control", "no-store");
   web.sendHeader("Access-Control-Allow-Origin", "*");
+  web.sendHeader("Access-Control-Expose-Headers", "X-Cal-Age");
   web.sendHeader("X-Cal-Age", String(millis() - calMs));
   if (calLen == 0) { web.send(200, "application/json", "{}"); return; }
   web.send(200, "application/json", calFrame);
