@@ -1469,7 +1469,8 @@ static void trip_log_dump(void)
 
 static void trip_set(mc_trip_t t)
 {
-  if (t != TRIP_NONE) calx_trip_seen = 1u;   /* защёлка: RS не скроет аварию */
+  if (t != TRIP_NONE && mc_cal_busy())   /* только в прогоне: иначе глушит авторестарт OC */
+    calx_trip_seen = 1u;   /* защёлка: RS не скроет аварию от калибровки */
   trip_log_add(t);
   if (mc_trip == TRIP_NONE || t == TRIP_PEAK)
   {
@@ -1665,7 +1666,7 @@ static uint16_t hw_cnt = 0;
 
 void mc_hw_trip(void)
 {
-  calx_trip_seen = 1u;   /* любое событие BKIN валит калибровку */
+  if (mc_cal_busy()) calx_trip_seen = 1u;   /* BKIN в прогоне валит калибровку */
   hw_cnt++;
 
   /* Аппаратная защита выключена командой HW0: срыв игнорируем — ключ уже
@@ -2459,8 +2460,10 @@ static uint8_t  calx_fail = 0u;        /* причина FAIL: 1 авария, 2
                                           3 таймаут, 4 fit, 5 holdout,
                                           6 отказ старта, 7 режим защиты,
                                           8 изменение защит,
-                                          9 защиты выключены */
+                                          9 защиты выключены,
+                                          10 изменены CL/UV */
 static uint8_t  calx_snap[4];          /* thermal/max/hw/torque на старте */
+static uint32_t calx_snap_cl, calx_snap_uv;   /* ток-лимит и напряжение на старте */
 static uint8_t  calx_save_ok = 0u;     /* результат последнего AS */
 
 volatile uint8_t mc_cal_start_req = 0u;
@@ -2668,6 +2671,8 @@ static void calx_step(void)
         calx_snap[1] = max_enable;
         calx_snap[2] = hw_enable;
         calx_snap[3] = torque_limit;
+        calx_snap_cl = current_limit_set;
+        calx_snap_uv = line_voltage;
         mc_cfg_save_req = 0u;      /* отложенные записи Flash не должны висеть */
         mc_cfg_reset_req = 0u;
         calx_last_seq = cal_seq;   /* начинать только с нового окна */
@@ -2713,6 +2718,17 @@ static void calx_step(void)
        hw_enable != calx_snap[2] || torque_limit != calx_snap[3]))
   {
     calx_fail = 8u;
+    calx_state = CALX_FAIL;
+    return;
+  }
+
+  /* Ток-лимит и напряжение входят в U и в достижимость точек. */
+  if ((calx_state == CALX_CHECK || calx_state == CALX_WAIT ||
+       calx_state == CALX_COLLECT || calx_state == CALX_FIT ||
+       calx_state == CALX_HOLD) &&
+      (current_limit_set != calx_snap_cl || line_voltage != calx_snap_uv))
+  {
+    calx_fail = 10u;
     calx_state = CALX_FAIL;
     return;
   }
@@ -3414,6 +3430,7 @@ void mc_task(void)
        обрыв энкодера и разгон — защёлки, снимаются командой RS или
        перезапуском кнопкой. */
     if (mc_trip == TRIP_OC && current_prot_mode == 0 &&
+        !calx_trip_seen &&   /* авария во время калибровки — только вручную */
         (HAL_GetTick() - trip_time_ms) >= pause_time_ms)
     {
       mc_trip = TRIP_NONE;
