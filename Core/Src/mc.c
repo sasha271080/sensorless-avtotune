@@ -2725,7 +2725,7 @@ static void calx_step(void)
   if ((calx_state == CALX_CHECK || calx_state == CALX_WAIT ||
        calx_state == CALX_COLLECT || calx_state == CALX_FIT ||
        calx_state == CALX_HOLD) &&
-      (spd_src != 0u || tq_mode || ol_mode))
+      (spd_src != 0u || ol_mode))   /* тяга разрешена: ток задаётся ручкой */
   {
     calx_fail = 2u;
     calx_state = CALX_FAIL;
