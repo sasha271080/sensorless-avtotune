@@ -33,14 +33,14 @@ pre{white-space:pre-wrap;word-break:break-all;font-size:13px;color:var(--dim);ba
 <div class="sub"><span id="st">—</span> · точка <span id="pt">—</span> · цель <span id="tgtma">—</span> мА · <span id="why"></span> <span id="pass"></span> <span id="sok"></span> · trip <span id="trip">0</span></div>
 <div class="row"><button data-c="UL1">РАЗБЛОК</button><button data-c="ON" class="pri">ПУСК</button><button data-c="OF" class="red">СТОП</button></div>
 <div class="row"><button data-c="TQ0">ТЯГА ВЫКЛ</button><button data-c="SP0">ЭНКОДЕР</button><button data-c="RS">СБРОС RS</button></div>
-<div class="sub">обороты: <span id="rpm">0</span></div>
+<div class="sub">задано <span id="set">0</span> об/мин · факт <span id="rpm">0</span></div>
 <div class="row"><button data-rv="800">800</button><button data-rv="1000">1000</button><button data-rv="1500">1500</button><button data-rv="2000">2000</button><button data-rv="3000">3000</button><button data-rv="6000">6000</button></div>
 <div class="row"><button id="at" class="green">СТАРТ AT</button><button id="ax" class="red">СТОП AX</button></div>
 <div class="row"><button id="ar">ОТЧЁТ AR</button><button id="as" class="pri">СОХРАНИТЬ AS</button></div>
 <div class="row"><button id="log">ЗАПИСЬ CSV</button><button id="dl">СКАЧАТЬ</button></div>
 <pre id="rep">—</pre>
 <script>
-var BASE='', IC=834, st=null, rows=[], logOn=false;
+var BASE='', IC=834, st=null, rows=[], logOn=false, started=false;
 function $(id){return document.getElementById(id)}
 function fmt(v,d){return (v===undefined||v===null||isNaN(v))?'—':Number(v).toFixed(d)}
 var ST={0:'ВЫКЛ',1:'ПРОВЕРКА',2:'ЖДУ ТОК',3:'СБОР',4:'РАСЧЁТ',5:'КОНТРОЛЬ',6:'ГОТОВО',7:'ОШИБКА'};
@@ -52,7 +52,7 @@ $('conn').onclick=function(){
   BASE='http://'+v;
   try{ localStorage.setItem('calIp',v); }catch(e){}
   $('msg').textContent='подключение к '+v;
-  tick();
+  if(!started){ started=true; tick(); }
 };
 $('at').onclick=async function(){ $('msg').textContent='AT…'; var ok=await cmd('AT'); $('msg').textContent=ok?'AT отправлен':'AT: нет связи'; };
 $('ax').onclick=async function(){ await cmd('AX'); $('msg').textContent='AX отправлен'; };
@@ -93,7 +93,7 @@ async function tick(){
         var I=(j.cur||0)/IC, T=(j.cali||0)/1000;
         $('cur').textContent=fmt(I,2); $('tgt').textContent=fmt(T,2);
         $('tgtma').textContent=(j.cali!==undefined?j.cali:'—');
-        $('rpm').textContent=fmt(j.rpm,0);
+        $('set').textContent=fmt(j.rpm_set,0); $('rpm').textContent=fmt(j.rpm,0);
         $('st').textContent=ST[j.cal]||j.cal;
         $('pt').textContent=(j.calpt!==undefined?j.calpt:'—');
         $('why').textContent=j.calwhy?('why: '+(WHY[j.calwhy]||j.calwhy)):'';
@@ -108,7 +108,7 @@ async function tick(){
   }
   setTimeout(tick,200);
 }
-try{ var sv=localStorage.getItem('calIp'); if(sv){ $('ip').value=sv; } }catch(e){}
+try{ var sv=localStorage.getItem('calIp'); if(sv){ $('ip').value=sv; BASE='http://'+sv; $('msg').textContent='подключение к '+sv; if(!started){ started=true; tick(); } } }catch(e){}
 </script>
 </body>
 </html>
