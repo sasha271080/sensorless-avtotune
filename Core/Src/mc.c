@@ -407,6 +407,16 @@ volatile int32_t  mc_rpm_meas = 0;
    обновляется в телеметрии 10 раз в секунду. */
 volatile uint8_t  spd_src    = 0;
 volatile uint8_t  spd_act    = 0;
+/* Модельный режим (SP1/SP2): отдельные множители коэффициентов и заморозка
+   адаптаций. По умолчанию — диагностический профиль: P-only 25 %, без
+   интегратора и дифференциала, est_scale/ripple/sp_ff заморожены.
+   Вернуть штатное поведение: MK1000 MI1000 MD1000 MF0 MR0 MQ0. */
+volatile uint16_t mc_model_kp_pm = 250u;
+volatile uint16_t mc_model_ki_pm = 0u;
+volatile uint16_t mc_model_kd_pm = 0u;
+volatile uint8_t  mc_model_freeze_scale = 1u;
+volatile uint8_t  mc_model_ripple_off   = 1u;
+volatile uint8_t  mc_model_ff_off       = 1u;
 volatile int32_t  mc_rpm_est = 0;
 /* Скорость по энкодеру отдельной цепочкой: защиты берут её, а не тот
    источник, по которому идёт управление. */
@@ -927,7 +937,8 @@ static void gains_update(int32_t rpm)
   /* На стоящем двигателе spread всегда 0, и ветка "мало пульсаций" гонит
      kp_mul к потолку 1600: коэффициенты уползают сами, ещё до пуска.
      Крутим множители только когда двигатель реально вращается. */
-  if (pid_ripple && mc_inverter_on && rpm > 50)
+  if (pid_ripple && mc_inverter_on && rpm > 50 &&
+      !(spd_act && mc_model_ripple_off))
   {
     if (ripple_hold > 0) ripple_hold--;
     else
@@ -968,6 +979,15 @@ static void gains_update(int32_t rpm)
   kp_act = (FROM_FX(kp_base_fx) * kp_mul) / 1000;
   ki_act =  FROM_FX(ki_base_fx);
   kd_act = (FROM_FX(kd_base_fx) * kd_mul) / 1000;
+
+  /* Модельный режим: отдельный набор коэффициентов. Условие по spd_act,
+     а не по spd_src: SP2 переключается на модель автоматически. */
+  if (spd_act)
+  {
+    kp_act = (int32_t)(((int64_t)kp_act * mc_model_kp_pm) / 1000);
+    ki_act = (int32_t)(((int64_t)ki_act * mc_model_ki_pm) / 1000);
+    kd_act = (int32_t)(((int64_t)kd_act * mc_model_kd_pm) / 1000);
+  }
 
   /* Наружу отдаём действующие значения — тюнер на ПК видит правду.
      В ручном режиме НЕ перетираем то, что прислал пользователь.
@@ -2549,14 +2569,40 @@ static float calx_k_cand(float i)
   return (float)calx_k_uv[CAL_NFIT - 1u] / 1000000.0f;
 }
 
+/* Последняя калибровка (02.12.2026): 9385/14278/19630/23764/28431 мкВ/(об/мин).
+   Резерв на случай, если страница калибровки стёрта (mass erase при прошивке).
+   Используется ТОЛЬКО когда Flash пуст или CRC неверен; AT+AS её заменят. */
+static const int32_t  cal_fb_k_uv[CAL_NFIT] = { 9385, 14278, 19630, 23764, 28431 };
+
+static void calx_use_fallback(void)
+{
+  for (uint32_t i = 0; i < CAL_NFIT; i++)
+  {
+    calx_k_uv[i] = cal_fb_k_uv[i];
+  }
+  for (uint32_t i = CAL_NFIT; i < CAL_NPTS; i++)
+  {
+    calx_k_uv[i] = 0;
+  }
+  calx_use_model();
+}
+
 static void calx_load(void)
 {
   if (!flash_ok) return;
   const CalBlob_t *b = (const CalBlob_t *)CAL_FLASH_ADDR;
-  if (b->magic != CAL_MAGIC || b->n != CAL_NPTS || b->crc != calx_crc(b)) return;
+  if (b->magic != CAL_MAGIC || b->n != CAL_NPTS || b->crc != calx_crc(b))
+  {
+    calx_use_fallback();
+    return;
+  }
   /* Проверяем только fit-точки: у контрольных k не считается и равен 0. */
   for (uint32_t i = 0; i < CAL_NFIT; i++)
-    if (b->k_uv[i] <= 0) return;
+    if (b->k_uv[i] <= 0)
+    {
+      calx_use_fallback();
+      return;
+    }
   for (uint32_t i = 0; i < CAL_NPTS; i++) calx_k_uv[i] = b->k_uv[i];
   calx_use_model();
 }
@@ -3092,6 +3138,7 @@ static int32_t est_rpm(int32_t u, int32_t i_cnt)
               училась на таких участках и уводила kФ.
      Любое нарушение обнуляет счётчик, окно начинается заново с текущего
      отсчёта. После коррекции счётчик тоже обнуляется. */
+  if (!(spd_act && mc_model_freeze_scale))
   {
     static uint16_t est_stable_cnt = 0;
     static int32_t  est_win_min = 0, est_win_max = 0;
@@ -3661,7 +3708,7 @@ void mc_task(void)
           int32_t d = mc_i_meas - i_ff_slow;
           ff_dev += (d - ff_dev) >> I_FF_DEV_SHIFT;
         }
-        if (spd_act)
+        if (spd_act && !mc_model_ff_off)
         {
           int32_t dfi = ff_dev;
           int32_t dlim = (int32_t)(current_limit / 5u);   /* ±20 % предела */

@@ -136,6 +136,14 @@ void mc_cmd_parse(const uint8_t *buf, uint32_t len)
   if (match(buf, len, "TE", 2) && len >= 3) { if (!mc_cal_busy()) thermal_enable = (buf[2] == '1'); return; }
   if (match(buf, len, "ME", 2) && len >= 3) { if (!mc_cal_busy()) max_enable     = (buf[2] == '1'); return; }
   if (match(buf, len, "HW", 2) && len >= 3) { if (!mc_cal_busy()) hw_enable      = (buf[2] == '1'); return; }
+  /* Модельный режим: отдельные коэффициенты (промилле от базовых) и заморозка
+     адаптаций. MK250 MI0 MD0 MF1 MR1 MQ1 — диагностический профиль P-only. */
+  if (match(buf, len, "MK", 2) && parse_u32(buf, len, 2, &v)) { if (mc_cal_busy()) return; if (v >= 0 && v <= 2000) mc_model_kp_pm = (uint16_t)v; return; }
+  if (match(buf, len, "MI", 2) && parse_u32(buf, len, 2, &v)) { if (mc_cal_busy()) return; if (v >= 0 && v <= 2000) mc_model_ki_pm = (uint16_t)v; return; }
+  if (match(buf, len, "MD", 2) && parse_u32(buf, len, 2, &v)) { if (mc_cal_busy()) return; if (v >= 0 && v <= 2000) mc_model_kd_pm = (uint16_t)v; return; }
+  if (match(buf, len, "MF", 2) && len >= 3) { if (mc_cal_busy()) return; mc_model_freeze_scale = (buf[2] == '1'); return; }
+  if (match(buf, len, "MR", 2) && len >= 3) { if (mc_cal_busy()) return; mc_model_ripple_off   = (buf[2] == '1'); return; }
+  if (match(buf, len, "MQ", 2) && len >= 3) { if (mc_cal_busy()) return; mc_model_ff_off       = (buf[2] == '1'); return; }
   /* ADxxx — задержка авторазблокировки после старта, мс (0 = только UL1) */
   if (match(buf, len, "AD", 2) && parse_u32(buf, len, 2, &v)) { if (mc_cal_busy()) return; if (v >= 0 && v <= 60000) arm_delay_ms = (uint32_t)v; return; }
 

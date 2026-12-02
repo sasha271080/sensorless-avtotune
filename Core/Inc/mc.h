@@ -139,6 +139,12 @@ typedef enum
 extern volatile int32_t  mc_rpm_meas;
 extern volatile uint8_t  spd_src;     /* 0 энкодер, 1 модель, 2 авто */
 extern volatile uint8_t  spd_act;     /* что реально работает сейчас */
+extern volatile uint16_t mc_model_kp_pm;      /* модельный режим: множители, промилле */
+extern volatile uint16_t mc_model_ki_pm;
+extern volatile uint16_t mc_model_kd_pm;
+extern volatile uint8_t  mc_model_freeze_scale;  /* 1 — est_scale не подстраивать */
+extern volatile uint8_t  mc_model_ripple_off;    /* 1 — ripple не трогает kp/kd */
+extern volatile uint8_t  mc_model_ff_off;        /* 1 — без прямой связи по току */
 extern volatile int32_t  mc_rpm_set;
 extern volatile int32_t  mc_i_meas;
 extern volatile int32_t  mc_i_ref;
