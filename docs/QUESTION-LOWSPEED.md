@@ -1,7 +1,7 @@
 # Вопрос: неточность модели на низких оборотах
 
 Тридцать первый вопрос. Продолжение `docs/QUESTION-PULSATIONS2.md`.
-Код `72aca64`, логи `44ca458`.
+Код `72aca64`, логи `5d9a411`.
 
 ## Что уже есть
 
@@ -60,10 +60,10 @@
 ## Материалы
 
 ```
-https://github.com/sasha271080/sensorless-avtotune/tree/44ca458
-https://raw.githubusercontent.com/sasha271080/sensorless-avtotune/44ca458/data/telemetry-2026-12-01-15-42-49.csv
-https://raw.githubusercontent.com/sasha271080/sensorless-avtotune/44ca458/data/telemetry-2026-12-01-15-50-29.csv
-https://raw.githubusercontent.com/sasha271080/sensorless-avtotune/44ca458/data/telemetry-2026-12-01-14-29-29.csv
+https://github.com/sasha271080/sensorless-avtotune/tree/5d9a411
+https://raw.githubusercontent.com/sasha271080/sensorless-avtotune/5d9a411/data/telemetry-2026-12-01-15-42-49.csv
+https://raw.githubusercontent.com/sasha271080/sensorless-avtotune/5d9a411/data/telemetry-2026-12-01-15-50-29.csv
+https://raw.githubusercontent.com/sasha271080/sensorless-avtotune/5d9a411/data/telemetry-2026-12-01-14-29-29.csv
 https://raw.githubusercontent.com/sasha271080/sensorless-avtotune/72aca64/Core/Src/mc.c
 ```
 
@@ -102,9 +102,9 @@ data/telemetry-2026-12-01-15-50-29.csv (SP0 500-2700).
 6. Конкретный патч и проверка после.
 
 МАТЕРИАЛЫ
-https://raw.githubusercontent.com/sasha271080/sensorless-avtotune/44ca458/data/telemetry-2026-12-01-15-42-49.csv
-https://raw.githubusercontent.com/sasha271080/sensorless-avtotune/44ca458/data/telemetry-2026-12-01-15-50-29.csv
-https://raw.githubusercontent.com/sasha271080/sensorless-avtotune/44ca458/data/telemetry-2026-12-01-14-29-29.csv
+https://raw.githubusercontent.com/sasha271080/sensorless-avtotune/5d9a411/data/telemetry-2026-12-01-15-42-49.csv
+https://raw.githubusercontent.com/sasha271080/sensorless-avtotune/5d9a411/data/telemetry-2026-12-01-15-50-29.csv
+https://raw.githubusercontent.com/sasha271080/sensorless-avtotune/5d9a411/data/telemetry-2026-12-01-14-29-29.csv
 https://raw.githubusercontent.com/sasha271080/sensorless-avtotune/72aca64/Core/Src/mc.c
 
 ФОРМАТ
