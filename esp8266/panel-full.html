@@ -537,7 +537,7 @@ async function poll(){
       return;
     }
     st=j; render(j);
-    if($('calSt')&&j.cal!==undefined){ $('calSt').textContent='калибровка: '+j.cal+' · точка '+(j.calpt!==undefined?j.calpt:'—')+' · цель '+(j.cali!==undefined?j.cali:'—')+' мА'+(j.calpass?' · PASS':'')+(j.calwhy?' · why '+j.calwhy:'')+(j.sok?' · AS сохранено':''); }
+    if($('calSt')&&j.cal!==undefined){ $('calSt').textContent='калибровка: '+j.cal+' · точка '+(j.calpt!==undefined?j.calpt:'—')+' · цель '+(j.cali!==undefined?j.cali:'—')+' мА'+(j.calpass?' · PASS':'')+' · ток '+(j.cur!==undefined?(j.cur/icnt()).toFixed(2):'—')+' А'+(j.calwhy?' · why '+j.calwhy:'')+(j.sok?' · AS сохранено':''); }
     if(csvOn && csvRows.length<20000){
       var ic0=icnt();
       /* В каждой строке не только данные, но и действующие настройки:
