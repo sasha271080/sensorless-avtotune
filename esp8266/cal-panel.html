@@ -64,8 +64,12 @@ $('ar').onclick=async function(){
   while(Date.now()-t0<3000){
     await new Promise(function(r){setTimeout(r,150)});
     try{
-      var rc=await fetch(BASE+'/api/data?t='+Date.now(),{cache:'no-store'});
-      var j=await rc.json();
+      var rc=await fetch(BASE+'/api/cal',{cache:'no-store'});
+      if(rc.ok){ var tx=await rc.text(); if(tx && tx!=='{}' && tx.length>2){ $('rep').textContent=tx; $('msg').textContent='отчёт получен'; return; } }
+    }catch(e){}
+    try{
+      var rd=await fetch(BASE+'/api/data?t='+Date.now(),{cache:'no-store'});
+      var j=await rd.json();
       if(j && typeof j.cal==='object'){ $('rep').textContent=JSON.stringify(j); $('msg').textContent='отчёт получен'; return; }
     }catch(e){}
   }
