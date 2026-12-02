@@ -1889,7 +1889,7 @@ static void speed_and_limits(uint32_t dt_us)
     if (++est_div >= 1u)   /* каждый вызов контура: ~225 Гц вместо 28 */
     {
       est_div = 0u;
-      uint32_t ue = (uint32_t)(((uint64_t)mc_duty * line_voltage * 141ULL) / 1000ULL / 100ULL);
+      uint32_t ue = (uint32_t)(((uint64_t)mc_duty * line_voltage * 141ULL) / 1000ULL / 10ULL);   /* dV */
       int32_t ie = (mc_i_meas < 0) ? -mc_i_meas : mc_i_meas;
       est_dt_s = (float)dt_us / 1000000.0f;
       mc_rpm_est = est_rpm((int32_t)ue, ie);
@@ -2398,7 +2398,7 @@ static void cal_accum(uint32_t u, uint32_t i, int32_t w)
       {
         uint32_t du = (cal_u > cal_u_prev) ? (cal_u - cal_u_prev) : (cal_u_prev - cal_u);
         uint32_t di = (cal_i > cal_i_prev) ? (cal_i - cal_i_prev) : (cal_i_prev - cal_i);
-        if (du > 3u || di > 150u) { cal_drift = 1u; st = 0u; }  /* U>3 В, I>150 отсч. */
+        if (du > 30u || di > 150u) { cal_drift = 1u; st = 0u; }  /* U>3 В (30 dV), I>150 отсч. */
       }
       cal_u_prev = cal_u;
       cal_i_prev = cal_i;
@@ -2777,7 +2777,7 @@ static void calx_step(void)
         int32_t i_ma = (cal_i * 1000) / I_CNT_PER_A;   /* среднее за окно */
         int32_t tgt  = (int32_t)calx_i_ma[calx_idx];
         float i_a = (float)cal_i / (float)I_CNT_PER_A;
-        float e_v = (float)cal_u - EST_R_OHM * i_a;
+        float e_v = (float)cal_u / 10.0f - EST_R_OHM * i_a;
         float w   = (float)cal_w;
         /* Окна точки должны идти подряд: невалидное окно обнуляет набор. */
         if (!cal_st)
@@ -2848,7 +2848,7 @@ static void calx_step(void)
         int32_t i_ma = (cal_i * 1000) / I_CNT_PER_A;   /* среднее за окно */
         int32_t tgt  = (int32_t)calx_i_ma[calx_idx];
         float i_a = (float)cal_i / (float)I_CNT_PER_A;
-        float e_v = (float)cal_u - EST_R_OHM * i_a;
+        float e_v = (float)cal_u / 10.0f - EST_R_OHM * i_a;
         float w   = (float)cal_w;
         float k   = calx_k_cand(i_a);
         if (!cal_st)
@@ -3037,7 +3037,7 @@ static int32_t est_rpm(int32_t u, int32_t i_cnt)
   float alpha = est_dt_s / (EST_EMA_TAU + est_dt_s);
   if (alpha < 0.001f) alpha = 0.001f;
   if (alpha > 0.5f)   alpha = 0.5f;          /* предохранитель: без фильтра нельзя */
-  est_u_f += ((float)u - est_u_f) * alpha;
+  est_u_f += ((float)u / 10.0f - est_u_f) * alpha;   /* u приходит в dV */
   est_i_f += ((float)i_cnt - est_i_f) * alpha;
   float i = est_i_f / (float)I_CNT_PER_A;
   if (i < EST_I_MIN) return 0;
@@ -3150,7 +3150,7 @@ static void telemetry(void)
   /* Калибровка не должна зависеть от формата кадра и от выгрузок зон/лога:
      окно и автомат считаются всегда, до ветки json_mode. */
   {
-    uint32_t cal_mv = (uint32_t)(((uint64_t)mc_duty * line_voltage * 141ULL) / 1000ULL / 100ULL);
+    uint32_t cal_mv = (uint32_t)(((uint64_t)mc_duty * line_voltage * 141ULL) / 1000ULL / 10ULL);   /* десятые доли вольта */
     int32_t  cal_iv = (mc_i_meas < 0) ? -mc_i_meas : mc_i_meas;
     cal_accum(cal_mv, (uint32_t)cal_iv, mc_rpm_meas);
     calx_step();
