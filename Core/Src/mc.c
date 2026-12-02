@@ -1979,9 +1979,9 @@ static void speed_and_limits(uint32_t dt_us)
        вал, ток провалится ниже EST_I_MIN и оценка обнулится. Коэффициент
        берём с учётом модельного масштаба: gains_update() вызывается ниже. */
     {
-      int32_t ki_seed = ki_act;
+      int32_t ki_seed = FROM_FX(ki_base_fx);
       if (spd_act)
-        ki_seed = (int32_t)(((int64_t)ki_act * mc_model_ki_pm) / 1000);
+        ki_seed = (int32_t)(((int64_t)ki_seed * mc_model_ki_pm) / 1000);
       if (ki_seed > 0)
       {
         sp_integral_fx = (int32_t)(((int64_t)i_ref_slew * 100000000LL) /
