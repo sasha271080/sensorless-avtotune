@@ -1,5 +1,5 @@
 /* ==========================================================================
-   ВЕРСИЯ ПАНЕЛИ 2.36     2026-12-02      раздел автонастройки
+   ВЕРСИЯ ПАНЕЛИ 2.37     2026-12-02      страница /cal
 
    1.0  базовая панель: телеметрия, команды, TCP-мост, PG-пинг
    1.1  два графика — обороты и ток, выбор серий, пауза, окно 60 с
@@ -47,12 +47,13 @@
         калибровочные средние uav/iav/wav/st, защиты по энкодеру
         отделены от контура скорости
 
+   2.37 отдельная страница /cal: крупные цифры, кнопки оборотов, CSV.
    2.36 в статусе калибровки виден фактический ток.
    2.35 AS показывает результат записи (sok в телеметрии).
    2.34 главная панель восстановлена; AR показывает только свежий отчёт (X-Cal-Age).
    2.33 AP_PASS/STA_SSID вынесены из публичной копии; AR ждёт свежий отчёт.
    2.32 раздел «Автонастройка»: AT/AX/AR/AS из панели, статус и отчёт AR.
-   Открыли файл в Arduino IDE и в шапке видите 2.36 — версия свежая.
+   Открыли файл в Arduino IDE и в шапке видите 2.37 — версия свежая.
    Номер дублируется в панели: строка «диагностика» и /api/info (поле fw).
    ========================================================================== */
 
@@ -106,7 +107,7 @@
  *  НАСТРОЙКИ
  * ========================================================================== */
 
-#define FW_VERSION      "2.36-sens"
+#define FW_VERSION      "2.37-sens"
 
 /* Должно совпадать с WIFI_BAUD в Core/Inc/mc_wifi.h */
 #define LINK_BAUD       460800u
@@ -1732,6 +1733,64 @@ static void keepAlive()
  *  HTTP
  * ========================================================================== */
 
+static const char PAGE_CAL[] PROGMEM = R"HTML(<!DOCTYPE html>
+<html lang="ru"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Автонастройка</title>
+<style>
+:root{--bg:#10151c;--fg:#e8eef6;--dim:#7d8aa0;--ok:#22c55e;--bad:#ef4444;--pri:#2563eb}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:20px/1.3 system-ui,Segoe UI,Roboto,sans-serif;padding:12px}
+h1{font-size:22px;margin:4px 0 12px;color:var(--dim);letter-spacing:2px}
+.big{font-size:72px;font-weight:700;line-height:1}
+.big .t{color:var(--dim);font-size:44px}
+.sub{font-size:24px;color:var(--dim);margin:6px 0 14px}
+.row{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0}
+button{flex:1 1 auto;min-width:96px;padding:14px 10px;font-size:20px;border-radius:12px;border:1px solid #2a3444;background:#1a2230;color:var(--fg);font-weight:600}
+button.green{background:var(--ok);color:#06210f;border-color:var(--ok)}
+button.red{background:var(--bad);color:#2a0505;border-color:var(--bad)}
+button.pri{background:var(--pri);color:#fff;border-color:var(--pri)}
+#msg{font-size:22px;min-height:26px;color:var(--dim)}
+pre{white-space:pre-wrap;word-break:break-all;font-size:13px;color:var(--dim);background:#0b0f15;padding:8px;border-radius:8px;max-height:160px;overflow:auto}
+</style></head><body>
+<h1>АВТОНАСТРОЙКА</h1>
+<div class="big"><span id="cur">—</span> <span class="t">/</span> <span id="tgt">—</span> <span class="t">А</span></div>
+<div class="sub"><span id="st">ВЫКЛ</span> · точка <span id="pt">—</span> · цель <span id="tgtma">—</span> мА · <span id="why"></span> <span id="pass"></span> <span id="sok"></span> · trip <span id="trip">0</span></div>
+<div class="row">
+<button data-c="UL1">РАЗБЛОК</button><button data-c="ON" class="pri">ПУСК</button><button data-c="OF" class="red">СТОП</button>
+</div>
+<div class="row"><button data-c="TQ0">ТЯГА ВЫКЛ</button><button data-c="SP0">ЭНКОДЕР</button><button data-c="RS">СБРОС RS</button></div>
+<div class="sub">обороты: <span id="rpm">0</span></div>
+<div class="row">
+<button data-rv="800">800</button><button data-rv="1000">1000</button><button data-rv="1500">1500</button><button data-rv="2000">2000</button><button data-rv="3000">3000</button><button data-rv="6000">6000</button>
+</div>
+<div class="row"><button id="at" class="green">СТАРТ AT</button><button id="ax" class="red">СТОП AX</button></div>
+<div class="row"><button id="ar">ОТЧЁТ AR</button><button id="as" class="pri">СОХРАНИТЬ AS</button></div>
+<div id="msg"></div>
+<div class="row"><button id="log">ЗАПИСЬ CSV</button><button id="dl">СКАЧАТЬ</button></div>
+<pre id="rep">—</pre>
+<script>
+var IC=834, st=null, rows=[], logOn=false;
+function $(id){return document.getElementById(id)}
+function fmt(v,d){return (v===undefined||v===null||isNaN(v))?'—':Number(v).toFixed(d)}
+var ST={0:'ВЫКЛ',1:'ПРОВЕРКА',2:'ЖДУ ТОК',3:'СБОР',4:'РАСЧЁТ',5:'КОНТРОЛЬ',6:'ГОТОВО',7:'ОШИБКА'};
+var WHY={1:'авария',2:'режим',3:'таймаут',4:'расчёт',5:'контроль',6:'старт',7:'не режим 0',8:'смена защит',9:'защиты выкл',10:'смена CL/UV'};
+async function cmd(c){try{var r=await fetch('/api/cmd?c='+encodeURIComponent(c),{cache:'no-store'});return r.ok;}catch(e){return false;}}
+var bs=document.querySelectorAll('button[data-c]');
+for(var i=0;i<bs.length;i++){bs[i].onclick=function(){cmd(this.getAttribute('data-c'))}}
+var br=document.querySelectorAll('button[data-rv]');
+for(var k=0;k<br.length;k++){br[k].onclick=function(){cmd('RV'+this.getAttribute('data-rv'))}}
+$('at').onclick=async function(){ $('msg').textContent='AT…'; var ok=await cmd('AT'); $('msg').textContent=ok?'AT отправлен':'AT: нет связи'; };
+$('ax').onclick=async function(){ await cmd('AX'); $('msg').textContent='AX отправлен'; };
+$('ar').onclick=async function(){ $('msg').textContent='AR…'; if(!(await cmd('AR'))){$('msg').textContent='AR: нет связи';return;} var t0=Date.now(); while(Date.now()-t0<3000){ await new Promise(function(r){setTimeout(r,150)}); try{ var rc=await fetch('/api/cal',{cache:'no-store'}); var ag=Number(rc.headers.get('X-Cal-Age')); var tx=await rc.text(); if(rc.ok && tx!=='{}' && tx.length>2 && Number.isFinite(ag) && ag<=3000){ $('rep').textContent=tx; $('msg').textContent='отчёт получен'; return; } }catch(e){} } $('msg').textContent='нет свежего отчёта'; };
+$('as').onclick=async function(){ if(st && st.on){ $('msg').textContent='AS: сначала остановите мотор'; return; } await cmd('AS'); $('msg').textContent='AS отправлен, ждём…'; setTimeout(function(){ $('msg').textContent=(st&&st.sok)?'AS: сохранено во FLASH':'AS: не сохранилось'; },1500); };
+$('log').onclick=function(){ logOn=!logOn; this.textContent=logOn?'СТОП ЗАПИСИ':'ЗАПИСЬ CSV'; $('msg').textContent=logOn?'запись начата':'запись остановлена'; };
+$('dl').onclick=function(){ var head='t,rpm,cur_a,target_a,cal,pt,pass,why,sok,trip\n'; var blob=new Blob([head+rows.join('\n')+'\n'],{type:'text/csv;charset=utf-8'}); var a=document.createElement('a'); a.href=URL.createObjectURL(blob); a.download='cal-'+new Date().toISOString().slice(0,19).replace(/[:T]/g,'-')+'.csv'; a.click(); };
+async function tick(){ try{ var r=await fetch('/api/data',{cache:'no-store'}); var j=await r.json(); if(j && j.rpm!==undefined){ st=j; var I=(j.cur||0)/IC, T=(j.cali||0)/1000; $('cur').textContent=fmt(I,2); $('tgt').textContent=fmt(T,2); $('tgtma').textContent=(j.cali!==undefined?j.cali:'—'); $('rpm').textContent=fmt(j.rpm,0); $('st').textContent=ST[j.cal]||j.cal; $('pt').textContent=(j.calpt!==undefined?j.calpt:'—'); $('why').textContent=j.calwhy?('why: '+(WHY[j.calwhy]||j.calwhy)):''; $('pass').textContent=j.calpass?'PASS':''; $('sok').textContent=j.sok?'FLASH OK':''; $('trip').textContent=j.trip||0; if(logOn && rows.length<100000){ rows.push([(Date.now()/1000).toFixed(2), j.rpm, I.toFixed(3), T.toFixed(3), j.cal, j.calpt, j.calpass, j.calwhy, j.sok, j.trip].join(',')); } } }catch(e){} setTimeout(tick,200); }
+tick();
+</script>
+</body></html>)HTML";
+
 static void handleRoot()
 {
   web.sendHeader("Cache-Control", "no-store, must-revalidate");
@@ -1743,6 +1802,12 @@ static void handleFull()
 {
   web.sendHeader("Cache-Control", "no-store, must-revalidate");
   web.send_P(200, "text/html", PAGE);
+}
+
+static void handleCalPage()
+{
+  web.sendHeader("Cache-Control", "no-store, must-revalidate");
+  web.send_P(200, "text/html", PAGE_CAL);
 }
 
 static void handleData()
@@ -1956,6 +2021,7 @@ void setup()
 
   web.on("/", handleRoot);
   web.on("/full", handleFull);
+  web.on("/cal", handleCalPage);
   web.on("/api/data", handleData);
   web.on("/api/cmd", handleCmd);
   web.on("/api/info", handleInfo);
