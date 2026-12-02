@@ -408,11 +408,11 @@ volatile int32_t  mc_rpm_meas = 0;
 volatile uint8_t  spd_src    = 0;
 volatile uint8_t  spd_act    = 0;
 /* Модельный режим (SP1/SP2): отдельные множители коэффициентов и заморозка
-   адаптаций. По умолчанию — диагностический профиль: P-only 25 %, без
-   интегратора и дифференциала, est_scale/ripple/sp_ff заморожены.
+   адаптаций. По умолчанию — диагностический профиль: Kp 40 %, Ki 10 %,
+   Kd 0, est_scale/ripple/sp_ff заморожены.
    Вернуть штатное поведение: MK1000 MI1000 MD1000 MF0 MR0 MQ0. */
-volatile uint16_t mc_model_kp_pm = 250u;
-volatile uint16_t mc_model_ki_pm = 0u;
+volatile uint16_t mc_model_kp_pm = 400u;
+volatile uint16_t mc_model_ki_pm = 100u;
 volatile uint16_t mc_model_kd_pm = 0u;
 volatile uint8_t  mc_model_freeze_scale = 1u;
 volatile uint8_t  mc_model_ripple_off   = 1u;
@@ -1974,7 +1974,25 @@ static void speed_and_limits(uint32_t dt_us)
   if (sp_ref_reset_req)
   {
     sp_ref_reset_req = 0u;
-    sp_integral_fx = 0;
+    /* Безступенчатый переход: сразу заводим интегратор на текущую уставку
+       тока. Иначе при малом Ki в модельном режиме P-составляющая не удержит
+       вал, ток провалится ниже EST_I_MIN и оценка обнулится. Коэффициент
+       берём с учётом модельного масштаба: gains_update() вызывается ниже. */
+    {
+      int32_t ki_seed = ki_act;
+      if (spd_act)
+        ki_seed = (int32_t)(((int64_t)ki_act * mc_model_ki_pm) / 1000);
+      if (ki_seed > 0)
+      {
+        sp_integral_fx = (int32_t)(((int64_t)i_ref_slew * 100000000LL) /
+                                   ((int64_t)ki_seed * (int64_t)I_CNT_PER_A));
+        sp_integral_fx = clamp(sp_integral_fx, -2000000, 2000000);
+      }
+      else
+      {
+        sp_integral_fx = 0;
+      }
+    }
     int32_t e0 = clamp(speed_err_dz(mc_rpm_set, mc_rpm_meas),
                        -SPEED_ERR_CLAMP, SPEED_ERR_CLAMP);
     sp_err_filt_fx = TO_FX(e0);
