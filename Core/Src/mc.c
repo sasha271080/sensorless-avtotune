@@ -1120,7 +1120,22 @@ static int32_t speed_loop(int32_t sp, int32_t meas, int32_t i_max, uint32_t dt_u
     int32_t isc = 1;
 #endif
     sp_integral_fx += (int32_t)(((int64_t)err * (int64_t)dt_us * isc) / 1000LL);
-    sp_integral_fx = clamp(sp_integral_fx, -2000000, 2000000);
+    /* Предел интегратора — чтобы i_term мог дотянуться до i_max при любом
+       Ki. Фиксированные ±2e6 при малом Ki давали потолок 0.96 А: под
+       нагрузкой ток упирался, вал падал, интегратор оставался заряженным
+       и потом бросал мотор в перерегулирование. */
+    {
+      int32_t ilim = 2000000;
+      if (ki_act > 0)
+      {
+        int64_t l = ((int64_t)i_max * 100000000LL) /
+                    ((int64_t)ki_act * (int64_t)I_CNT_PER_A);
+        if (l < 2000000LL) l = 2000000LL;
+        if (l > 20000000LL) l = 20000000LL;
+        ilim = (int32_t)l;
+      }
+      sp_integral_fx = clamp(sp_integral_fx, -ilim, ilim);
+    }
   }
   return out_sat;
 }
@@ -1986,7 +2001,13 @@ static void speed_and_limits(uint32_t dt_us)
       {
         sp_integral_fx = (int32_t)(((int64_t)i_ref_slew * 100000000LL) /
                                    ((int64_t)ki_seed * (int64_t)I_CNT_PER_A));
-        sp_integral_fx = clamp(sp_integral_fx, -2000000, 2000000);
+        {
+          int64_t l = ((int64_t)current_limit * 100000000LL) /
+                      ((int64_t)ki_seed * (int64_t)I_CNT_PER_A);
+          if (l < 2000000LL) l = 2000000LL;
+          if (l > 20000000LL) l = 20000000LL;
+          sp_integral_fx = clamp(sp_integral_fx, -(int32_t)l, (int32_t)l);
+        }
       }
       else
       {
