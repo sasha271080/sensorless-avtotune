@@ -145,6 +145,7 @@ extern volatile uint16_t mc_model_kd_pm;
 extern volatile uint8_t  mc_model_freeze_scale;  /* 1 — est_scale не подстраивать */
 extern volatile uint8_t  mc_model_ripple_off;    /* 1 — ripple не трогает kp/kd */
 extern volatile uint8_t  mc_model_ff_off;        /* 1 — без прямой связи по току */
+extern volatile uint8_t  mc_model_tab_sel;       /* 0 — фабричная таблица, 1 — калиброванная */
 extern volatile int32_t  mc_rpm_set;
 extern volatile int32_t  mc_i_meas;
 extern volatile int32_t  mc_i_ref;

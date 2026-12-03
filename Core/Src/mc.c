@@ -417,6 +417,8 @@ volatile uint16_t mc_model_kd_pm = 0u;
 volatile uint8_t  mc_model_freeze_scale = 1u;
 volatile uint8_t  mc_model_ripple_off   = 1u;
 volatile uint8_t  mc_model_ff_off       = 1u;
+/* 0 — фабричная таблица kФ (для сравнения с рабочей прошивкой), 1 — калиброванная. */
+volatile uint8_t  mc_model_tab_sel      = 1u;
 volatile int32_t  mc_rpm_est = 0;
 /* Скорость по энкодеру отдельной цепочкой: защиты берут её, а не тот
    источник, по которому идёт управление. */
@@ -1125,8 +1127,9 @@ static int32_t speed_loop(int32_t sp, int32_t meas, int32_t i_max, uint32_t dt_u
 #endif
     {
       int32_t d = (int32_t)(((int64_t)err * (int64_t)dt_us * isc) / 1000LL);
-      /* Перелёт: положительный интеграл разматываем вдвое быстрее. */
-      if (err < 0 && sp_integral_fx > 0) d *= 2;
+      /* Разрядка симметрична накоплению. Множитель ×2 при медленном Ki
+         давал релаксационные колебания: медленно заряжаем, вдвое быстрее
+         сбрасываем — цикл ~2 с с ростом амплитуды под нагрузкой. */
       sp_integral_fx += d;
     }
     /* Предел интегратора — чтобы i_term мог дотянуться до i_max при любом
@@ -3096,8 +3099,10 @@ static int32_t est_prev = 0;
 static float est_kphi(float i)
 {
   /* После автонастройки таблица берётся из 5-точечной модели; до неё —
-     заводская таблица из 8 точек. Форма кривой та же: V/(об/мин). */
-  if (calx_model_ok)
+     заводская таблица из 8 точек. Форма кривой та же: V/(об/мин).
+     MT0 принудительно возвращает заводскую — для честного сравнения
+     с прошивкой без автонастройки. */
+  if (calx_model_ok && mc_model_tab_sel)
   {
     if (i <= (float)calx_mi[0] / 1000.0f)
       return calx_mk[0] * (i / ((float)calx_mi[0] / 1000.0f));
@@ -3140,6 +3145,9 @@ static int32_t est_rpm(int32_t u, int32_t i_cnt)
   float e = est_u_f - EST_R_OHM * i;
   if (e <= 0.0f) return 0;
   float k = est_kphi(i) * est_scale;
+  /* MT0: заводская таблица с масштабом 0.900, как в рабочей прошивке.
+     est_scale при этом остаётся свободным множителем адаптации. */
+  if (mc_model_tab_sel == 0u) k *= 0.9f;
   if (k < 1e-5f) return 0;
   /* --- Одномерный фильтр Калмана по оборотам ----------------------------
      Измерение — то же, что считали раньше: z = E/kФ. Предсказание пока

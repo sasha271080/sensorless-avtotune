@@ -1,5 +1,5 @@
 /* ==========================================================================
-   ВЕРСИЯ ПАНЕЛИ 2.39     2026-12-02      модельные поля с верными умолчаниями
+   ВЕРСИЯ ПАНЕЛИ 2.40     2026-12-03      MT0/MT1 — таблица kФ из панели
 
    1.0  базовая панель: телеметрия, команды, TCP-мост, PG-пинг
    1.1  два графика — обороты и ток, выбор серий, пауза, окно 60 с
@@ -47,6 +47,7 @@
         калибровочные средние uav/iav/wav/st, защиты по энкодеру
         отделены от контура скорости
 
+   2.40 MT0/MT1 — выбор таблицы kФ в панели и в белом списке WiFi.
    2.39 поля «Модель» предзаполнены 400/100/0 (как в прошивке).
    2.38 MK/MI/MD/MF/MR/MQ в белом списке WiFi и поля «Модель» в панели.
    2.37 отдельная страница /cal: крупные цифры, кнопки оборотов, CSV.
@@ -55,7 +56,7 @@
    2.34 главная панель восстановлена; AR показывает только свежий отчёт (X-Cal-Age).
    2.33 AP_PASS/STA_SSID вынесены из публичной копии; AR ждёт свежий отчёт.
    2.32 раздел «Автонастройка»: AT/AX/AR/AS из панели, статус и отчёт AR.
-   Открыли файл в Arduino IDE и в шапке видите 2.39 — версия свежая.
+   Открыли файл в Arduino IDE и в шапке видите 2.40 — версия свежая.
    Номер дублируется в панели: строка «диагностика» и /api/info (поле fw).
    ========================================================================== */
 
@@ -109,7 +110,7 @@
  *  НАСТРОЙКИ
  * ========================================================================== */
 
-#define FW_VERSION      "2.39-sens"
+#define FW_VERSION      "2.40-sens"
 
 /* Должно совпадать с WIFI_BAUD в Core/Inc/mc_wifi.h */
 #define LINK_BAUD       460800u
@@ -823,6 +824,7 @@ ul.legend b{color:#c9d4e2;min-width:24px;font-weight:600;flex:0 0 auto}
         <label class="f">MK, ‰<input type="number" id="mk" min="0" max="2000" step="10" value="400"></label>
         <label class="f">MI, ‰<input type="number" id="mi" min="0" max="2000" step="10" value="100"></label>
         <label class="f">MD, ‰<input type="number" id="md" min="0" max="2000" step="10" value="0"></label>
+        <label class="f">Таблица kФ<select id="mt" style="font:inherit;width:100%;color:var(--txt);background:#1d2530;border:1px solid var(--line);border-radius:9px;padding:8px 10px"><option value="1" selected>Калиброванная</option><option value="0">Заводская (×0.9)</option></select></label>
       </div>
       <div class="tgl">MF — заморозить est_scale<label class="sw"><input type="checkbox" id="mf" checked><span></span></label></div>
       <div class="tgl">MR — ripple не трогает kp/kd<label class="sw"><input type="checkbox" id="mr" checked><span></span></label></div>
@@ -830,7 +832,7 @@ ul.legend b{color:#c9d4e2;min-width:24px;font-weight:600;flex:0 0 auto}
       <div class="btns" style="margin-top:8px">
         <button class="pri" id="modelGo">Применить модельные</button>
       </div>
-      <p class="hint">MK/MI/MD — промилле от базовых (1000 = штатно). Для P-only: 250/0/0; под нагрузкой обороты просядут — это ожидаемо. MF/MR/MQ — 1 = заморозка/отключение.</p>
+      <p class="hint">MK/MI/MD — промилле от базовых (1000 = штатно). Для P-only: 250/0/0; под нагрузкой обороты просядут — это ожидаемо. MF/MR/MQ — 1 = заморозка/отключение. MT — таблица kФ: калиброванная из Flash или заводская с масштабом 0.900.</p>
     </details>
 
     <details>
@@ -1407,6 +1409,7 @@ $('modelGo').onclick=function(){
   cmd('MF'+($('mf').checked?1:0));
   cmd('MR'+($('mr').checked?1:0));
   cmd('MQ'+($('mq').checked?1:0));
+  cmd('MT'+$('mt').value);
 };
 
 document.addEventListener('click',function(e){
@@ -1616,7 +1619,7 @@ static bool cmdAllowed(const String &c)
     "KP", "KI", "KD", "SS", "RU", "RD", "UV", "RV", "RL", "RH",
     "TE", "ME", "HW", "AD", "EW", "TL", "BT", "OL", "UL", "SP", "NC", "NT", "NM", "OP", "OT", "TQ", "TC", "TB", "TZ",
     "TR", "TM", "TF", "TS", "CP", "CI", "CL", "CN", "DL", "FR", "FD", "SL",
-    "WE", "P", "MK", "MI", "MD", "MF", "MR", "MQ"
+    "WE", "P", "MK", "MI", "MD", "MF", "MR", "MQ", "MT"
   };
   for (size_t i = 0; i < sizeof(NUM) / sizeof(NUM[0]); i++)
   {
