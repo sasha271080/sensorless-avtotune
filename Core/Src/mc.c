@@ -1105,7 +1105,11 @@ static int32_t speed_loop(int32_t sp, int32_t meas, int32_t i_max, uint32_t dt_u
 
   if ((out == out_sat) ||
       (out > out_sat && err < 0) ||
-      (out < out_sat && err > 0))
+      (out < out_sat && err > 0) ||
+      /* Разрядка при отрицательном клипе выхода: без этих условий интегратор
+         замирал на уровне |p_term|, и остаточный момент тянул перелёт. */
+      (err < 0 && sp_integral_fx > 0) ||
+      (err > 0 && sp_integral_fx < 0))
   {
     /* интеграл в [об/мин * мс]. Внешний контур вызывается РАЗ в
        speed_loop_div блоков АЦП, и в speed_loop() передаётся реальный
@@ -1119,7 +1123,12 @@ static int32_t speed_loop(int32_t sp, int32_t meas, int32_t i_max, uint32_t dt_u
 #else
     int32_t isc = 1;
 #endif
-    sp_integral_fx += (int32_t)(((int64_t)err * (int64_t)dt_us * isc) / 1000LL);
+    {
+      int32_t d = (int32_t)(((int64_t)err * (int64_t)dt_us * isc) / 1000LL);
+      /* Перелёт: положительный интеграл разматываем вдвое быстрее. */
+      if (err < 0 && sp_integral_fx > 0) d *= 2;
+      sp_integral_fx += d;
+    }
     /* Предел интегратора — чтобы i_term мог дотянуться до i_max при любом
        Ki. Фиксированные ±2e6 при малом Ki давали потолок 0.96 А: под
        нагрузкой ток упирался, вал падал, интегратор оставался заряженным
@@ -1134,7 +1143,9 @@ static int32_t speed_loop(int32_t sp, int32_t meas, int32_t i_max, uint32_t dt_u
         if (l > 20000000LL) l = 20000000LL;
         ilim = (int32_t)l;
       }
-      sp_integral_fx = clamp(sp_integral_fx, -ilim, ilim);
+      /* Нижний предел 0: отрицательный интеграл бесполезен (выход всё равно
+         клипуется в 0) и только задерживает набор тока после просадки. */
+      sp_integral_fx = clamp(sp_integral_fx, 0, ilim);
     }
   }
   return out_sat;
