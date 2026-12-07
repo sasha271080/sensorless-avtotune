@@ -439,6 +439,10 @@ volatile int32_t  mc_i_meas   = 0;
 volatile int32_t  mc_u_raw    = 0;
 volatile int32_t  mc_u_dv     = 0;
 volatile uint8_t  mc_u_ok     = 0u;   /* живость+диапазон: состояние датчика */
+/* Знак дифференциального входа. На этой плате VOUTP/VOUTN приходят
+   наоборот: при плюсе на верхнем выводе делителя разность PB0−PB1 уходит
+   в минус. Поэтому −1. Если плату перепаять — поставить +1. */
+#define U_DIFF_SIGN  (-1)
 static int32_t    u_raw_ffx   = 0;        /* фильтр разности в Q8, чтобы не было мёртвой зоны */
 static int32_t    u_gain_uv   = 135000;   /* 0.135 В/отсчёт по номиналам делителя */
 static int32_t    u_off_cnt   = 0;
@@ -2008,7 +2012,7 @@ static void process_block(const volatile uint16_t *buf)
        входе делителя VOUTN выше VOUTP, поэтому берём N − P: тогда плюс на
        клеммах даёт положительное mc_u_dv. Перепаивать входы не нужно. */
     {
-      int32_t ru = (int32_t)buf[k * s + 5] - (int32_t)buf[k * s + 4];
+      int32_t ru = U_DIFF_SIGN * ((int32_t)buf[k * s + 5] - (int32_t)buf[k * s + 4]);
       u_sum += ru;
       if (ru < u_min) u_min = ru;
       if (ru > u_max) u_max = ru;
