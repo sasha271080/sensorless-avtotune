@@ -189,6 +189,7 @@ void mc_zones_default(void);
 /* --- Датчик напряжения AMC1311 (PB0/PB1) --- */
 extern volatile int32_t mc_u_raw;
 extern volatile int32_t mc_u_dv;
+extern volatile uint8_t mc_u_ok;   /* датчик жив и в диапазоне (для телеметрии) */
 void mc_u_zero(void);
 void mc_u_span(int32_t millivolts);
 void mc_zones_work(void);

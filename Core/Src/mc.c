@@ -438,13 +438,15 @@ volatile int32_t  mc_i_meas   = 0;
    получаются калибровкой (UZ/US) и хранятся в Cfg_t. */
 volatile int32_t  mc_u_raw    = 0;
 volatile int32_t  mc_u_dv     = 0;
+volatile uint8_t  mc_u_ok     = 0u;   /* живость+диапазон: состояние датчика */
 static int32_t    u_raw_ffx   = 0;        /* фильтр разности в Q8, чтобы не было мёртвой зоны */
 static int32_t    u_gain_uv   = 135000;   /* 0.135 В/отсчёт по номиналам делителя */
 static int32_t    u_off_cnt   = 0;
 static uint8_t    u_valid     = 0u;
 static uint8_t    u_ok_cnt    = 0u;       /* гистерезис достоверности, 0..2 */
 static int32_t    u_spread_max = 0;       /* размах шума в блоке: жив ли канал */
-static uint8_t    u_cal_done  = 0u;       /* калибровка UZ/US выполнена */
+static uint8_t    u_cal_zero  = 0u;       /* ноль откалиброван (UZ) */
+static uint8_t    u_cal_gain  = 0u;       /* шкала откалибрована (US) */
 static uint8_t    u_plaus_cnt = 0u;       /* подряд сошлось с расчётом, 0..8 */
 volatile int32_t  mc_i_ref    = 0;
 volatile uint32_t mc_duty     = 0;
@@ -753,10 +755,10 @@ void mc_cfg_save(void)
      (в этой прошивке он не используется): 4 Б gain + 4 Б offset. */
   memcpy(&cfg.disp_reserved[0][0], &u_gain_uv, 4);
   memcpy(&cfg.disp_reserved[0][4], &u_off_cnt, 4);
-  /* Метка калибровки: без неё после перепрошивки можно принять старый
-     мусор в резерве за годные значения. */
+  /* Метка калибровки ставится только когда пройдены ОБЕ стадии — ноль и
+     шкала. Иначе запись конфига без калибровки разрешала бы датчик молча. */
   {
-    const uint32_t ucal_magic = 0x4C414355u;   /* "UCAL" */
+    uint32_t ucal_magic = (u_cal_zero && u_cal_gain) ? 0x4C414355u : 0u;
     memcpy(&cfg.disp_reserved[1][0], &ucal_magic, 4);
   }
   cfg.crc = cfg_crc(&cfg);
@@ -856,10 +858,16 @@ static void cfg_load(void)
     memcpy(&umagic, &c->disp_reserved[1][0], 4);
     memcpy(&g, &c->disp_reserved[0][0], 4);
     memcpy(&o, &c->disp_reserved[0][4], 4);
-    if (umagic == 0x4C414355u)      /* "UCAL": иначе в резерве старый мусор */
+    /* Принимаем только целый набор: метка + обе величины в диапазоне.
+       Одна годная величина из мусора калибровкой не считается. */
+    if (umagic == 0x4C414355u &&
+        g >= 10000 && g <= 1000000 &&
+        o > -3000 && o < 3000)
     {
-      if (g >= 10000 && g <= 1000000) { u_gain_uv = g; u_cal_done = 1u; }
-      if (o > -3000 && o < 3000)      { u_off_cnt = o; u_cal_done = 1u; }
+      u_gain_uv  = g;
+      u_off_cnt  = o;
+      u_cal_zero = 1u;
+      u_cal_gain = 1u;
     }
   }
 
@@ -1959,7 +1967,7 @@ void mc_u_zero(void)
 {
   if (mc_inverter_on) return;      /* только на обесточенном моторе */
   u_off_cnt = FROM_FX(u_raw_ffx);
-  u_cal_done = 1u;
+  u_cal_zero = 1u;
 }
 
 void mc_u_span(int32_t millivolts)
@@ -1969,7 +1977,7 @@ void mc_u_span(int32_t millivolts)
   if (millivolts > 0 && millivolts <= 400000 && d > 20)
   {
     u_gain_uv = (int32_t)(((int64_t)millivolts * 1000) / d);   /* мкВ на отсчёт */
-    u_cal_done = 1u;
+    u_cal_gain = 1u;
   }
 }
 
@@ -2056,20 +2064,37 @@ static void process_block(const volatile uint16_t *buf)
       if (mc_u_dv > u_calc_dv + lim) plausible = 0u;
     }
     uint8_t alive = (u_spread_max >= 2) ? 1u : 0u;
-    /* Датчик становится доверенным только после калибровки и после того,
-       как несколько блоков подряд сошёлся с расчётом под нагрузкой. Пока
-       он не подключён или не откалиброван, модель обязана жить на расчёте:
-       «плавающий» вход на малой скважности неотличим от нуля. */
-    if (mc_duty > 50u && alive)
+    /* Состояние самого датчика — для телеметрии. Оно не зависит от
+       калибровки и доверия, поэтому проверять датчик можно на стоянке. */
+    mc_u_ok = (in_range && alive) ? 1u : 0u;
+    /* Доверие не переживает останов инвертора: датчик, снятый на стоянке,
+       не должен остаться доверенным при следующем пуске на малой
+       скважности. Перепроверка после старта — 8 блоков, около 2 мс. */
+    if (!mc_inverter_on)
     {
-      if (plausible) { if (u_plaus_cnt < 8u) u_plaus_cnt++; }
-      else            { u_plaus_cnt = 0u; }
+      u_plaus_cnt = 0u;
+      u_ok_cnt    = 0u;
+      u_valid     = 0u;
     }
-    uint8_t trusted = (in_range && plausible && alive && u_cal_done &&
-                       u_plaus_cnt >= 8u) ? 1u : 0u;
-    if (trusted) { if (u_ok_cnt < 2u) u_ok_cnt++; }
-    else         { if (u_ok_cnt > 0u) u_ok_cnt--; }
-    u_valid = (u_ok_cnt >= 2u) ? 1u : 0u;
+    else
+    {
+      /* Датчик становится доверенным только после калибровки нуля И шкалы
+         и после нескольких блоков подряд, где он сошёлся с расчётом под
+         нагрузкой. Пока он не подключён или не откалиброван, модель
+         обязана жить на расчёте: «плавающий» вход на малой скважности
+         неотличим от нуля. */
+      if (mc_duty > 50u && alive)
+      {
+        if (plausible) { if (u_plaus_cnt < 8u) u_plaus_cnt++; }
+        else           { u_plaus_cnt = 0u; }
+      }
+      uint8_t trusted = (in_range && plausible && alive &&
+                         u_cal_zero && u_cal_gain &&
+                         u_plaus_cnt >= 8u) ? 1u : 0u;
+      if (trusted) { if (u_ok_cnt < 2u) u_ok_cnt++; }
+      else         { if (u_ok_cnt > 0u) u_ok_cnt--; }
+      u_valid = (u_ok_cnt >= 2u) ? 1u : 0u;
+    }
   }
 
   /* Фильтр тока в фикспойнте: без мёртвой зоны на малых значениях */
@@ -2137,7 +2162,7 @@ static float est_dt_s = 0.004f;   /* шаг оценки, ставится из 
 
 /* --- Кольцо трассировки контура (см. LoopTrace_t в mc.h) ---------------
    Пишется в конце speed_and_limits, то есть на 225 Гц. Пока идёт выгрузка,
-   запись останавливается: иначе кольцо (1.14 с) успевает перезаписаться и
+   запись останавливается: иначе кольцо (0.57 с) успевает перезаписаться и
    в файл попали бы два разных отрезка времени вперемешку. */
 static LoopTrace_t loop_trace[LOOP_TRACE_N];
 static uint16_t     loop_trace_idx = 0u;   /* слот следующей записи */
@@ -2520,8 +2545,8 @@ static void speed_and_limits(uint32_t dt_us)
 
   /* --- Трассировка: пишем КАЖДЫЙ вызов контура (225 Гц) ------------------
      Телеметрия 10 Гц не видит колебаний с периодом 100..300 мс — а именно
-     они и разбираются («волны» под нагрузкой). Кольцо на 256 отсчётов —
-     1.14 с. Запись замирает, пока идёт выгрузка по TD: иначе провернуть
+     они и разбираются («волны» под нагрузкой). Кольцо на 128 отсчётов —
+     0.57 с. Запись замирает, пока идёт выгрузка по TD: иначе провернуть
      кольцо успеет раньше, чем USB отдаст первую сотню строк. */
   if (!mc_trace_dump_req)
   {
@@ -3590,7 +3615,7 @@ static void telemetry(void)
       (unsigned long)rpm_lo, (unsigned long)rpm_hi,
       (unsigned)current_prot_mode, (unsigned)json_mode,
       (unsigned long)motor_v, (unsigned long)line_voltage,
-      (long)mc_u_dv * 100, (long)mc_u_raw, (unsigned)u_valid,
+      (long)mc_u_dv * 100, (long)mc_u_raw, (unsigned)mc_u_ok,
       (unsigned)ol_mode, (unsigned long)ol_duty,
       (unsigned)tq_mode, (unsigned long)tq_rpm_cap, (unsigned long)tq_band,
       (unsigned long)tq_dz, (unsigned long)tq_rate, (unsigned long)tq_imax,
