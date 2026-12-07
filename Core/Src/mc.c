@@ -431,6 +431,18 @@ volatile int32_t  mc_rpm_est = 0;
 volatile int32_t  mc_rpm_enc = 0;
 volatile int32_t  mc_rpm_set  = 0;
 volatile int32_t  mc_i_meas   = 0;
+/* --- Датчик напряжения AMC1311 (PB0=VOUTP, PB1=VOUTN) ------------------
+   mc_u_raw — сырая разность выходов в отсчётах АЦП; mc_u_dv — напряжение
+   на клеммах двигателя в дВ (0.1 В), именно оно идёт в модель.
+   u_gain_uv — мкВ на отсчёт, u_off_cnt — смещение в отсчётах: обе величины
+   получаются калибровкой (UZ/US) и хранятся в Cfg_t. */
+volatile int32_t  mc_u_raw    = 0;
+volatile int32_t  mc_u_dv     = 0;
+static int32_t    u_raw_ffx   = 0;        /* фильтр разности в Q8, чтобы не было мёртвой зоны */
+static int32_t    u_gain_uv   = 135000;   /* 0.135 В/отсчёт по номиналам делителя */
+static int32_t    u_off_cnt   = 0;
+static uint8_t    u_valid     = 0u;
+static uint8_t    u_ok_cnt    = 0u;       /* гистерезис достоверности, 0..2 */
 volatile int32_t  mc_i_ref    = 0;
 volatile uint32_t mc_duty     = 0;
 volatile uint32_t mc_rms      = 0;
@@ -734,6 +746,10 @@ void mc_cfg_save(void)
   cfg.sl = speed_loop_div; cfg.fr = rpm_filt_shift; cfg.fd = derr_filt_shift;
   cfg.hw_en = hw_enable;
   cfg.rsv2  = (uint8_t)duty_lim_pct;   /* предел скважности, % */
+  /* Калибровка датчика напряжения — в резерве под раскладку дисплея
+     (в этой прошивке он не используется): 4 Б gain + 4 Б offset. */
+  memcpy(&cfg.disp_reserved[0][0], &u_gain_uv, 4);
+  memcpy(&cfg.disp_reserved[0][4], &u_off_cnt, 4);
   cfg.crc = cfg_crc(&cfg);
 
   FLASH_EraseInitTypeDef f = {0};
@@ -821,6 +837,17 @@ static void cfg_load(void)
     if (c->z_kd[i]  >= 0  && c->z_kd[i]  <= 5000)        zone_kd[i]  = c->z_kd[i];
   }
   mc_zones_fix();
+
+  /* Калибровка датчика напряжения: gain (мкВ/отсчёт) и offset (отсчёты)
+     лежат в резерве под раскладку дисплея. Диапазоны проверяем: мусор
+     в пустой ячейке не должен сбить измерение. */
+  {
+    int32_t g = 0, o = 0;
+    memcpy(&g, &c->disp_reserved[0][0], 4);
+    memcpy(&o, &c->disp_reserved[0][4], 4);
+    if (g >= 10000 && g <= 1000000) u_gain_uv = g;
+    if (o > -3000 && o < 3000)      u_off_cnt = o;
+  }
 
   /* Раскладку дисплея НЕ читаем из Flash: она живёт в прошивке.
      Поле в структуре осталось для совместимости смещений. */
@@ -1908,6 +1935,24 @@ void mc_trip_reset(void)
 /* ==========================================================================
  *  ОБРАБОТКА ПОЛОВИНЫ БУФЕРА АЦП
  * ========================================================================== */
+/* --- Калибровка датчика напряжения ------------------------------------
+   UZ      — запомнить ноль: мотор обесточен, на клеммах 0 В.
+   US<мВ>  — при подаче известного напряжения (по мультиметру) пересчитать
+             крутизну: сколько микровольт на отсчёт АЦП. Пример: US60300
+             для 60.30 В.
+   Обе величины сохраняются в Cfg_t (резерв под раскладку дисплея). */
+void mc_u_zero(void)
+{
+  u_off_cnt = FROM_FX(u_raw_ffx);
+}
+
+void mc_u_span(int32_t millivolts)
+{
+  int32_t d = FROM_FX(u_raw_ffx) - u_off_cnt;
+  if (millivolts > 0 && millivolts <= 400000 && d > 20)
+    u_gain_uv = (int32_t)(((int64_t)millivolts * 1000) / d);   /* мкВ на отсчёт */
+}
+
 void mc_adc_half(void) { if (half_ready || full_ready) adc_overrun++; half_ready = 1; }
 void mc_adc_full(void) { if (half_ready || full_ready) adc_overrun++; full_ready = 1; }
 
@@ -1918,16 +1963,20 @@ static void process_block(const volatile uint16_t *buf)
   int32_t dc = 0;
   uint32_t pot_sum = 0, cl_sum = 0;
   int32_t peak_raw = 0;
+  int32_t u_sum = 0;
 
   for (uint32_t k = 0; k < n; k++)
   {
-    int32_t d = (int32_t)buf[k * 4 + 0] - (int32_t)buf[k * 4 + 1];
+    const uint32_t s = ADC_CH_N;
+    int32_t d = (int32_t)buf[k * s + 0] - (int32_t)buf[k * s + 1];
     d -= i_offset;                       /* вычитаем калиброванный ноль */
     diff[k] = (int16_t)d;
     dc += d;
     sum_sq += (int64_t)d * d;
-    pot_sum += buf[k * 4 + 2];
-    cl_sum  += buf[k * 4 + 3];
+    pot_sum += buf[k * s + 2];
+    cl_sum  += buf[k * s + 3];
+    /* Дифференциальный выход датчика напряжения: VOUTP - VOUTN */
+    u_sum += (int32_t)buf[k * s + 4] - (int32_t)buf[k * s + 5];
 
     int32_t ad = (d < 0) ? -d : d;
     if (ad > peak_raw) peak_raw = ad;
@@ -1936,6 +1985,39 @@ static void process_block(const volatile uint16_t *buf)
   dc /= (int32_t)n;
   mc_pot_raw = pot_sum / n;
   uint32_t cl_raw = cl_sum / n;
+
+  /* --- Напряжение двигателя с AMC1311 --------------------------------
+     Разность усреднена по блоку (≈8 периодов ШИМ 30 кГц), дальше лёгкий
+     фильтр: RC на входе уже сглаживает, но фронты дают остаток. */
+  mc_u_raw = u_sum / (int32_t)n;
+  /* Фильтр в Q8: целочисленное /4 давало мёртвую зону в 4 отсчёта
+     (0.5 В), а она понадобится при замере R на стоянке. */
+  u_raw_ffx += (TO_FX(mc_u_raw) - u_raw_ffx) >> 3;
+  {
+    int32_t du  = FROM_FX(u_raw_ffx) - u_off_cnt;
+    int32_t umv = (int32_t)(((int64_t)du * u_gain_uv) / 1000);   /* мВ */
+    /* Округление к ближайшему, а не усечение к нулю: 0.1 В систематики
+       критичны при замере R на стоянке. */
+    mc_u_dv = (umv >= 0) ? (umv + 50) / 100 : (umv - 50) / 100;
+
+    /* Достоверность. Границы ловят fail-safe (−2.5 В) и клиппинг, но НЕ
+       отключённый датчик: там du = 0, что неотличимо от 0 В на клеммах.
+       Поэтому сверяем с расчётом по скважности: при заметной скважности
+       измеренное не должно быть сильно меньше (и заметно больше) расчётного.
+       Гистерезис 2 кадра, чтобы не дребезжало на границе. */
+    uint8_t in_range = (du > -900 && du < 2600) ? 1u : 0u;
+    uint8_t plausible = 1u;
+    if (mc_duty > 50u)                 /* скважность больше 5 % */
+    {
+      int32_t u_calc_dv = (int32_t)(((uint64_t)mc_duty * line_voltage * 141ULL) / 1000ULL / 10ULL);
+      int32_t lim = u_calc_dv / 3 + 50;               /* 33 % + 5 В */
+      if (mc_u_dv < u_calc_dv - lim) plausible = 0u;
+      if (mc_u_dv > u_calc_dv + lim) plausible = 0u;
+    }
+    if (in_range && plausible) { if (u_ok_cnt < 2u) u_ok_cnt++; }
+    else                       { if (u_ok_cnt > 0u) u_ok_cnt--; }
+    u_valid = (u_ok_cnt >= 2u) ? 1u : 0u;
+  }
 
   /* Фильтр тока в фикспойнте: без мёртвой зоны на малых значениях */
   i_filt_fx = lp_fx(i_filt_fx, dc, 1);
@@ -2052,7 +2134,11 @@ static void speed_and_limits(uint32_t dt_us)
     if (++est_div >= 1u)   /* каждый вызов контура: ~225 Гц вместо 28 */
     {
       est_div = 0u;
-      uint32_t ue = (uint32_t)(((uint64_t)mc_duty * line_voltage * 141ULL) / 1000ULL / 10ULL);   /* dV */
+      /* Напряжение для модели: измеренное на клеммах, если датчик в
+         рабочем диапазоне, иначе прежняя оценка по скважности и сети. */
+      int32_t ue;
+      if (u_valid) ue = mc_u_dv;
+      else         ue = (int32_t)(((uint64_t)mc_duty * line_voltage * 141ULL) / 1000ULL / 10ULL);
       int32_t ie = (mc_i_meas < 0) ? -mc_i_meas : mc_i_meas;
       est_dt_s = (float)dt_us / 1000000.0f;
       mc_rpm_est = est_rpm((int32_t)ue, ie);
@@ -3418,6 +3504,8 @@ static void telemetry(void)
       "\"fr\":%lu,\"fd\":%lu,\"sl\":%lu,"
       "\"tl\":%u,\"ss\":%lu,\"ru\":%lu,\"rd\":%lu,\"te\":%u,\"me\":%u,\"hw\":%u,\"ad\":%lu,\"vs\":%u,"
       "\"vr\":%lu,\"rlo\":%lu,\"rhi\":%lu,\"prot\":%u,\"json\":%u,\"mv\":%lu,\"uv\":%lu,"
+      /* Напряжение с AMC1311: umv — мВ на клеммах, uraw — сырая разность */
+      "\"umv\":%ld,\"uraw\":%ld,\"uok2\":%u,"
       "\"ol\":%u,\"olduty\":%lu,"
       "\"tq\":%u,\"tcap\":%lu,\"tband\":%lu,\"tdz\":%lu,"
       "\"trate\":%lu,\"timax\":%lu,\"tfloor\":%lu,\"thold\":%lu,"
@@ -3448,6 +3536,7 @@ static void telemetry(void)
       (unsigned long)rpm_lo, (unsigned long)rpm_hi,
       (unsigned)current_prot_mode, (unsigned)json_mode,
       (unsigned long)motor_v, (unsigned long)line_voltage,
+      (long)mc_u_dv * 100, (long)mc_u_raw, (unsigned)u_valid,
       (unsigned)ol_mode, (unsigned long)ol_duty,
       (unsigned)tq_mode, (unsigned long)tq_rpm_cap, (unsigned long)tq_band,
       (unsigned long)tq_dz, (unsigned long)tq_rate, (unsigned long)tq_imax,

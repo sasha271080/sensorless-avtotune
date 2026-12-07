@@ -1,5 +1,5 @@
 /* ==========================================================================
-   ВЕРСИЯ ПАНЕЛИ 2.41     2026-12-03      ZP и новые поля CSV (mk/mi/md/bk/bki/bkd/mcf)
+   ВЕРСИЯ ПАНЕЛИ 2.42     2026-12-07      датчик напряжения: UZ/US и поля umv/uraw
 
    1.0  базовая панель: телеметрия, команды, TCP-мост, PG-пинг
    1.1  два графика — обороты и ток, выбор серий, пауза, окно 60 с
@@ -47,6 +47,8 @@
         калибровочные средние uav/iav/wav/st, защиты по энкодеру
         отделены от контура скорости
 
+   2.42 датчик напряжения AMC1311: калибровка UZ/US в белом списке,
+        в CSV колонки umv (В) и uraw (отсчёты) после mcf.
    2.41 ZP — рабочая точка зон в белом списке; в CSV профиль и база зон
         (mk/mi/md/bk/bki/bkd/mcf) после kdu.
    2.40 MT0/MT1 — выбор таблицы kФ в панели и в белом списке WiFi.
@@ -58,7 +60,7 @@
    2.34 главная панель восстановлена; AR показывает только свежий отчёт (X-Cal-Age).
    2.33 AP_PASS/STA_SSID вынесены из публичной копии; AR ждёт свежий отчёт.
    2.32 раздел «Автонастройка»: AT/AX/AR/AS из панели, статус и отчёт AR.
-   Открыли файл в Arduino IDE и в шапке видите 2.41 — версия свежая.
+   Открыли файл в Arduino IDE и в шапке видите 2.42 — версия свежая.
    Номер дублируется в панели: строка «диагностика» и /api/info (поле fw).
    ========================================================================== */
 
@@ -112,7 +114,7 @@
  *  НАСТРОЙКИ
  * ========================================================================== */
 
-#define FW_VERSION      "2.41-sens"
+#define FW_VERSION      "2.42-sens"
 
 /* Должно совпадать с WIFI_BAUD в Core/Inc/mc_wifi.h */
 #define LINK_BAUD       460800u
@@ -964,6 +966,7 @@ async function poll(){
         (j.mk!==undefined?j.mk:''), (j.mi!==undefined?j.mi:''), (j.md!==undefined?j.md:''),
         (j.bk!==undefined?j.bk:''), (j.bki!==undefined?j.bki:''), (j.bkd!==undefined?j.bkd:''),
         (j.mcf!==undefined?j.mcf:''),
+        (j.umv!==undefined?(j.umv/1000).toFixed(2):''), (j.uraw!==undefined?j.uraw:''),
         j.eg, j.eok, j.esp, j.eduty, j.ovr,
         j.fr, j.fd, j.sl, j.ss, j.ru, j.rd, j.uv, j.bt,
         j.cikp, j.ciki,
@@ -1369,7 +1372,7 @@ $('csvBtn').onclick=function(){
   csvOn=false;
   $('csvBtn').textContent='Записать CSV'; $('csvBtn').classList.remove('on');
   var head='t,rpm,rpm_set,cur_a,rms_a,duty_pct,mv,p_w,trip,'+
-           'iref_a,cl_cur_a,limit,bst,pot,on,ul,prot,tq,ol,auto,kpu,kiu,kdu,mk,mi,md,bk,bki,bkd,mcf,eg,eok,esp,eduty,ovr,'+
+           'iref_a,cl_cur_a,limit,bst,pot,on,ul,prot,tq,ol,auto,kpu,kiu,kdu,mk,mi,md,bk,bki,bkd,mcf,umv,uraw,eg,eok,esp,eduty,ovr,'+
            'fr,fd,sl,ss,ru,rd,uv,bt,cikp,ciki,cl_a,cn_a,tc,tb,tz,tr,tm_a,tf_a,ts,kp,ki,kd,tqp,up,on_sw,tg,rmp,rs,rn,ht,uav,iav_a,wav,west,ksc,sp,st,swant_a,sint,wp_a,ff_a,tfr,uok,ubs,wtx,wdr,cal,cal_target_ma,calpt,calpass,calwhy,kl,cmd\n';
   var blob=new Blob([head+csvRows.join('')],{type:'text/csv;charset=utf-8'});
   var a=document.createElement('a');
@@ -1616,7 +1619,7 @@ static bool cmdAllowed(const String &c)
             s[0] == 'r' || s[0] == 's' || s[0] == 'w' ||
             (s[0] >= '0' && s[0] <= '3'));
 
-  static const char *WORD[] = { "ON", "OF", "HB", "RP", "PG", "RS", "ZD", "ZR", "ZP", "CF", "EL", "AT", "AX", "AR", "AS" };
+  static const char *WORD[] = { "ON", "OF", "HB", "RP", "PG", "RS", "ZD", "ZR", "ZP", "UZ", "CF", "EL", "AT", "AX", "AR", "AS" };
   for (size_t i = 0; i < sizeof(WORD) / sizeof(WORD[0]); i++)
     if (c == WORD[i]) return true;
 
@@ -1624,7 +1627,8 @@ static bool cmdAllowed(const String &c)
     "KP", "KI", "KD", "SS", "RU", "RD", "UV", "RV", "RL", "RH",
     "TE", "ME", "HW", "AD", "EW", "TL", "BT", "OL", "UL", "SP", "NC", "NT", "NM", "OP", "OT", "TQ", "TC", "TB", "TZ",
     "TR", "TM", "TF", "TS", "CP", "CI", "CL", "CN", "DL", "FR", "FD", "SL",
-    "WE", "P", "MK", "MI", "MD", "MF", "MR", "MQ", "MT"
+    "WE", "P", "MK", "MI", "MD", "MF", "MR", "MQ", "MT",
+    "US"   /* калибровка датчика напряжения: US<мВ>, например US60300 */
   };
   for (size_t i = 0; i < sizeof(NUM) / sizeof(NUM[0]); i++)
   {

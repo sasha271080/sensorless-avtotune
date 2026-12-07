@@ -44,8 +44,13 @@
  *  1. КОНСТАНТЫ ЖЕЛЕЗА
  * ========================================================================== */
 
-#define ADC_CH_N        4u
-#define ADC_SETS        64u
+#define ADC_CH_N        6u
+/* 42 набора вместо 64 — чтобы период полубуфера остался прежним при
+   шести каналах. АЦП тактируется 12 МГц, преобразование 26 тактов =
+   2.167 мкс; полублок = 21 набор x 6 каналов = 126 преобразований =
+   273 мкс (было 32 x 4 = 128 = 277 мкс). Иначе контур скорости и тока
+   замедлились бы в 1.5 раза, а BLOCK_DT_US остался бы 277. */
+#define ADC_SETS        42u
 #define ADC_BUF_LEN     (ADC_SETS * ADC_CH_N)
 #define ADC_HALF_SETS   (ADC_SETS / 2u)
 #define ADC_FULL        4095
@@ -181,6 +186,11 @@ extern int32_t zone_ki[ZONES_N];
 extern int32_t zone_kd[ZONES_N];
 extern volatile uint8_t mc_zone_dump_req;
 void mc_zones_default(void);
+/* --- Датчик напряжения AMC1311 (PB0/PB1) --- */
+extern volatile int32_t mc_u_raw;
+extern volatile int32_t mc_u_dv;
+void mc_u_zero(void);
+void mc_u_span(int32_t millivolts);
 void mc_zones_work(void);
 void mc_zones_fix(void);
 
@@ -258,7 +268,10 @@ extern volatile uint8_t  mc_trip_log_req;   /* запрос журнала ав�
  *  она не попадает вообще — панель ESP разбирает поток JSON и на
  *  посторонних строках ловит битые кадры.
  * ========================================================================== */
-#define LOOP_TRACE_N   256u
+/* Трасса TD: 256 записей не влезали в RAM вместе с двумя каналами
+   датчика напряжения (нужно +256 Б под буфер АЦП). 128 записей дают
+   окно ~0.57 с вместо 1.14 — для формы сигнала достаточно. */
+#define LOOP_TRACE_N   128u
 
 typedef struct
 {
