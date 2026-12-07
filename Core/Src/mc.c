@@ -444,7 +444,6 @@ static int32_t    u_gain_uv   = 135000;   /* 0.135 В/отсчёт по номи
 static int32_t    u_off_cnt   = 0;
 static uint8_t    u_valid     = 0u;
 static uint8_t    u_ok_cnt    = 0u;       /* гистерезис достоверности, 0..2 */
-static int32_t    u_spread_max = 0;       /* размах шума в блоке: жив ли канал */
 static uint8_t    u_cal_zero  = 0u;       /* ноль откалиброван (UZ) */
 static uint8_t    u_cal_gain  = 0u;       /* шкала откалибрована (US) */
 static uint8_t    u_plaus_cnt = 0u;       /* подряд сошлось с расчётом, 0..8 */
@@ -1973,6 +1972,7 @@ void mc_u_zero(void)
 void mc_u_span(int32_t millivolts)
 {
   if (mc_inverter_on) return;
+  if (!u_cal_zero) return;    /* сначала UZ: без нуля крутизна считается от мусора */
   int32_t d = FROM_FX(u_raw_ffx) - u_off_cnt;
   if (millivolts > 0 && millivolts <= 400000 && d > 20)
   {
@@ -2025,15 +2025,11 @@ static void process_block(const volatile uint16_t *buf)
      фильтр: RC на входе уже сглаживает, но фронты дают остаток. */
   mc_u_raw = u_sum / (int32_t)n;
   /* Живость канала: у работающего АЦП размах внутри блока — единицы
-     отсчётов шума. Залипший или отключённый вход даёт ровно ноль, а его
-     du = 0 по диапазону неотличимо от настоящего 0 В на клеммах.
-     Конверт спадает по одному отсчёту за блок: датчик умер — через
-     десяток миллисекунд это видно. */
-  {
-    int32_t spread = u_max - u_min;
-    if (spread > u_spread_max) u_spread_max = spread;
-    else if (u_spread_max > 0) u_spread_max--;
-  }
+     отсчётов шума (3–8). Залипший или отключённый вход даёт ровно ноль,
+     а его du = 0 по диапазону неотличимо от настоящего 0 В на клеммах.
+     Берём размах ИМЕННО этого блока: одиночная наводка от ШИМ не должна
+     «оживлять» мёртвый вход на десятки блоков вперёд. */
+  const int32_t u_spread_now = u_max - u_min;
   /* Фильтр в Q8: целочисленное /4 давало мёртвую зону в 4 отсчёта
      (0.5 В), а она понадобится при замере R на стоянке. Сдвиг знакового
      значения — неопределённое поведение в C, поэтому умножаем в
@@ -2063,14 +2059,14 @@ static void process_block(const volatile uint16_t *buf)
       if (mc_u_dv < u_calc_dv - lim) plausible = 0u;
       if (mc_u_dv > u_calc_dv + lim) plausible = 0u;
     }
-    uint8_t alive = (u_spread_max >= 2) ? 1u : 0u;
+    uint8_t alive = (u_spread_now >= 3) ? 1u : 0u;
     /* Состояние самого датчика — для телеметрии. Оно не зависит от
        калибровки и доверия, поэтому проверять датчик можно на стоянке. */
     mc_u_ok = (in_range && alive) ? 1u : 0u;
-    /* Доверие не переживает останов инвертора: датчик, снятый на стоянке,
-       не должен остаться доверенным при следующем пуске на малой
-       скважности. Перепроверка после старта — 8 блоков, около 2 мс. */
-    if (!mc_inverter_on)
+    /* Доверие не переживает ни останов инвертора, ни спад скважности ниже
+       5 %: датчик, снятый на стоянке или на малом ходу, не должен остаться
+       доверенным. Перепроверка после пуска — 8 блоков, около 2 мс. */
+    if (!mc_inverter_on || mc_duty <= 50u)
     {
       u_plaus_cnt = 0u;
       u_ok_cnt    = 0u;
@@ -2083,10 +2079,14 @@ static void process_block(const volatile uint16_t *buf)
          нагрузкой. Пока он не подключён или не откалиброван, модель
          обязана жить на расчёте: «плавающий» вход на малой скважности
          неотличим от нуля. */
-      if (mc_duty > 50u && alive)
+      if (alive)
       {
         if (plausible) { if (u_plaus_cnt < 8u) u_plaus_cnt++; }
         else           { u_plaus_cnt = 0u; }
+      }
+      else
+      {
+        u_plaus_cnt = 0u;
       }
       uint8_t trusted = (in_range && plausible && alive &&
                          u_cal_zero && u_cal_gain &&
@@ -2215,9 +2215,17 @@ static void speed_and_limits(uint32_t dt_us)
       est_div = 0u;
       /* Напряжение для модели: измеренное на клеммах, если датчик в
          рабочем диапазоне, иначе прежняя оценка по скважности и сети. */
-      int32_t ue;
-      if (u_valid) ue = mc_u_dv;
-      else         ue = (int32_t)(((uint64_t)mc_duty * line_voltage * 141ULL) / 1000ULL / 10ULL);
+      /* Bumpless transfer: при смене источника (расчёт ↔ измерение) не
+         ступенька, а плавный переход за ~35 мс (8 вызовов контура на
+         225 Гц). Это не смешивание: после перехода держится только новый
+         источник, но west не прыгает. */
+      static int32_t u_src_dv = 0;
+      static uint8_t u_src_init = 0u;
+      int32_t u_target = u_valid ? mc_u_dv
+        : (int32_t)(((uint64_t)mc_duty * line_voltage * 141ULL) / 1000ULL / 10ULL);
+      if (!u_src_init) { u_src_dv = u_target; u_src_init = 1u; }
+      else             { u_src_dv += (u_target - u_src_dv) / 8; }
+      int32_t ue = u_src_dv;
       int32_t ie = (mc_i_meas < 0) ? -mc_i_meas : mc_i_meas;
       est_dt_s = (float)dt_us / 1000000.0f;
       mc_rpm_est = est_rpm((int32_t)ue, ie);
