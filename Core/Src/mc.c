@@ -444,6 +444,8 @@ static int32_t    u_off_cnt   = 0;
 static uint8_t    u_valid     = 0u;
 static uint8_t    u_ok_cnt    = 0u;       /* гистерезис достоверности, 0..2 */
 static int32_t    u_spread_max = 0;       /* размах шума в блоке: жив ли канал */
+static uint8_t    u_cal_done  = 0u;       /* калибровка UZ/US выполнена */
+static uint8_t    u_plaus_seen = 0u;      /* сошёлся с расчётом под нагрузкой */
 volatile int32_t  mc_i_ref    = 0;
 volatile uint32_t mc_duty     = 0;
 volatile uint32_t mc_rms      = 0;
@@ -856,8 +858,8 @@ static void cfg_load(void)
     memcpy(&o, &c->disp_reserved[0][4], 4);
     if (umagic == 0x4C414355u)      /* "UCAL": иначе в резерве старый мусор */
     {
-      if (g >= 10000 && g <= 1000000) u_gain_uv = g;
-      if (o > -3000 && o < 3000)      u_off_cnt = o;
+      if (g >= 10000 && g <= 1000000) { u_gain_uv = g; u_cal_done = 1u; }
+      if (o > -3000 && o < 3000)      { u_off_cnt = o; u_cal_done = 1u; }
     }
   }
 
@@ -1957,6 +1959,7 @@ void mc_u_zero(void)
 {
   if (mc_inverter_on) return;      /* только на обесточенном моторе */
   u_off_cnt = FROM_FX(u_raw_ffx);
+  u_cal_done = 1u;
 }
 
 void mc_u_span(int32_t millivolts)
@@ -1964,7 +1967,10 @@ void mc_u_span(int32_t millivolts)
   if (mc_inverter_on) return;
   int32_t d = FROM_FX(u_raw_ffx) - u_off_cnt;
   if (millivolts > 0 && millivolts <= 400000 && d > 20)
+  {
     u_gain_uv = (int32_t)(((int64_t)millivolts * 1000) / d);   /* мкВ на отсчёт */
+    u_cal_done = 1u;
+  }
 }
 
 void mc_adc_half(void) { if (half_ready || full_ready) adc_overrun++; half_ready = 1; }
@@ -2050,8 +2056,16 @@ static void process_block(const volatile uint16_t *buf)
       if (mc_u_dv > u_calc_dv + lim) plausible = 0u;
     }
     uint8_t alive = (u_spread_max >= 4) ? 1u : 0u;
-    if (in_range && plausible && alive) { if (u_ok_cnt < 2u) u_ok_cnt++; }
-    else                                { if (u_ok_cnt > 0u) u_ok_cnt--; }
+    /* Датчик становится доверенным только после калибровки и после того,
+       как хотя бы раз сошёлся с расчётом под нагрузкой. Пока он не
+       подключён или не откалиброван, модель обязана жить на расчёте:
+       «плавающий» вход на малой скважности неотличим от нуля. */
+    if (mc_duty > 50u && alive)
+      u_plaus_seen = plausible ? 1u : 0u;
+    uint8_t trusted = (in_range && plausible && alive &&
+                       u_cal_done && u_plaus_seen) ? 1u : 0u;
+    if (trusted) { if (u_ok_cnt < 2u) u_ok_cnt++; }
+    else         { if (u_ok_cnt > 0u) u_ok_cnt--; }
     u_valid = (u_ok_cnt >= 2u) ? 1u : 0u;
   }
 
