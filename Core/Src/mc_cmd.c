@@ -339,9 +339,9 @@ void mc_cmd_parse(const uint8_t *buf, uint32_t len)
      US<мВ>    — пересчитать крутизну при известном напряжении, например
                  US60300 для 60.30 В по мультиметру
      Сохраняются в Cfg_t командой w. */
-  if (match(buf, len, "UZ", 2)) { if (!mc_cal_busy()) mc_u_zero(); return; }
+  if (match(buf, len, "UZ", 2)) { if (!mc_cal_busy() && !mc_inverter_on) mc_u_zero(); return; }
   if (match(buf, len, "US", 2) && parse_u32(buf, len, 2, &v))
-  { if (!mc_cal_busy()) mc_u_span((int32_t)v); return; }
+  { if (!mc_cal_busy() && !mc_inverter_on) mc_u_span((int32_t)v); return; }
 
   if (buf[0] == 'Z' && len >= 4 && buf[1] >= '0' && buf[1] <= '9')
   {

@@ -443,6 +443,7 @@ static int32_t    u_gain_uv   = 135000;   /* 0.135 В/отсчёт по номи
 static int32_t    u_off_cnt   = 0;
 static uint8_t    u_valid     = 0u;
 static uint8_t    u_ok_cnt    = 0u;       /* гистерезис достоверности, 0..2 */
+static int32_t    u_spread_max = 0;       /* размах шума в блоке: жив ли канал */
 volatile int32_t  mc_i_ref    = 0;
 volatile uint32_t mc_duty     = 0;
 volatile uint32_t mc_rms      = 0;
@@ -750,6 +751,12 @@ void mc_cfg_save(void)
      (в этой прошивке он не используется): 4 Б gain + 4 Б offset. */
   memcpy(&cfg.disp_reserved[0][0], &u_gain_uv, 4);
   memcpy(&cfg.disp_reserved[0][4], &u_off_cnt, 4);
+  /* Метка калибровки: без неё после перепрошивки можно принять старый
+     мусор в резерве за годные значения. */
+  {
+    const uint32_t ucal_magic = 0x4C414355u;   /* "UCAL" */
+    memcpy(&cfg.disp_reserved[1][0], &ucal_magic, 4);
+  }
   cfg.crc = cfg_crc(&cfg);
 
   FLASH_EraseInitTypeDef f = {0};
@@ -842,11 +849,16 @@ static void cfg_load(void)
      лежат в резерве под раскладку дисплея. Диапазоны проверяем: мусор
      в пустой ячейке не должен сбить измерение. */
   {
+    uint32_t umagic = 0;
     int32_t g = 0, o = 0;
+    memcpy(&umagic, &c->disp_reserved[1][0], 4);
     memcpy(&g, &c->disp_reserved[0][0], 4);
     memcpy(&o, &c->disp_reserved[0][4], 4);
-    if (g >= 10000 && g <= 1000000) u_gain_uv = g;
-    if (o > -3000 && o < 3000)      u_off_cnt = o;
+    if (umagic == 0x4C414355u)      /* "UCAL": иначе в резерве старый мусор */
+    {
+      if (g >= 10000 && g <= 1000000) u_gain_uv = g;
+      if (o > -3000 && o < 3000)      u_off_cnt = o;
+    }
   }
 
   /* Раскладку дисплея НЕ читаем из Flash: она живёт в прошивке.
@@ -1943,11 +1955,13 @@ void mc_trip_reset(void)
    Обе величины сохраняются в Cfg_t (резерв под раскладку дисплея). */
 void mc_u_zero(void)
 {
+  if (mc_inverter_on) return;      /* только на обесточенном моторе */
   u_off_cnt = FROM_FX(u_raw_ffx);
 }
 
 void mc_u_span(int32_t millivolts)
 {
+  if (mc_inverter_on) return;
   int32_t d = FROM_FX(u_raw_ffx) - u_off_cnt;
   if (millivolts > 0 && millivolts <= 400000 && d > 20)
     u_gain_uv = (int32_t)(((int64_t)millivolts * 1000) / d);   /* мкВ на отсчёт */
@@ -1964,6 +1978,7 @@ static void process_block(const volatile uint16_t *buf)
   uint32_t pot_sum = 0, cl_sum = 0;
   int32_t peak_raw = 0;
   int32_t u_sum = 0;
+  int32_t u_min = 32767, u_max = -32768;
 
   for (uint32_t k = 0; k < n; k++)
   {
@@ -1976,7 +1991,12 @@ static void process_block(const volatile uint16_t *buf)
     pot_sum += buf[k * s + 2];
     cl_sum  += buf[k * s + 3];
     /* Дифференциальный выход датчика напряжения: VOUTP - VOUTN */
-    u_sum += (int32_t)buf[k * s + 4] - (int32_t)buf[k * s + 5];
+    {
+      int32_t ru = (int32_t)buf[k * s + 4] - (int32_t)buf[k * s + 5];
+      u_sum += ru;
+      if (ru < u_min) u_min = ru;
+      if (ru > u_max) u_max = ru;
+    }
 
     int32_t ad = (d < 0) ? -d : d;
     if (ad > peak_raw) peak_raw = ad;
@@ -1990,15 +2010,30 @@ static void process_block(const volatile uint16_t *buf)
      Разность усреднена по блоку (≈8 периодов ШИМ 30 кГц), дальше лёгкий
      фильтр: RC на входе уже сглаживает, но фронты дают остаток. */
   mc_u_raw = u_sum / (int32_t)n;
+  /* Живость канала: у работающего АЦП размах внутри блока — единицы
+     отсчётов шума. Залипший или отключённый вход даёт ровно ноль, а его
+     du = 0 по диапазону неотличимо от настоящего 0 В на клеммах.
+     Конверт спадает по одному отсчёту за блок: датчик умер — через
+     десяток миллисекунд это видно. */
+  {
+    int32_t spread = u_max - u_min;
+    if (spread > u_spread_max) u_spread_max = spread;
+    else if (u_spread_max > 0) u_spread_max--;
+  }
   /* Фильтр в Q8: целочисленное /4 давало мёртвую зону в 4 отсчёта
-     (0.5 В), а она понадобится при замере R на стоянке. */
-  u_raw_ffx += (TO_FX(mc_u_raw) - u_raw_ffx) >> 3;
+     (0.5 В), а она понадобится при замере R на стоянке. Сдвиг знакового
+     значения — неопределённое поведение в C, поэтому умножаем в
+     расширенном типе. */
+  u_raw_ffx += (int32_t)(((int64_t)mc_u_raw * (int64_t)(1 << FX) - u_raw_ffx) >> 3);
   {
     int32_t du  = FROM_FX(u_raw_ffx) - u_off_cnt;
     int32_t umv = (int32_t)(((int64_t)du * u_gain_uv) / 1000);   /* мВ */
     /* Округление к ближайшему, а не усечение к нулю: 0.1 В систематики
        критичны при замере R на стоянке. */
     mc_u_dv = (umv >= 0) ? (umv + 50) / 100 : (umv - 50) / 100;
+    /* Битые gain/offset не должны родить невозможное напряжение. */
+    if (mc_u_dv > 6000)  mc_u_dv = 6000;
+    if (mc_u_dv < -6000) mc_u_dv = -6000;
 
     /* Достоверность. Границы ловят fail-safe (−2.5 В) и клиппинг, но НЕ
        отключённый датчик: там du = 0, что неотличимо от 0 В на клеммах.
@@ -2014,8 +2049,9 @@ static void process_block(const volatile uint16_t *buf)
       if (mc_u_dv < u_calc_dv - lim) plausible = 0u;
       if (mc_u_dv > u_calc_dv + lim) plausible = 0u;
     }
-    if (in_range && plausible) { if (u_ok_cnt < 2u) u_ok_cnt++; }
-    else                       { if (u_ok_cnt > 0u) u_ok_cnt--; }
+    uint8_t alive = (u_spread_max >= 4) ? 1u : 0u;
+    if (in_range && plausible && alive) { if (u_ok_cnt < 2u) u_ok_cnt++; }
+    else                                { if (u_ok_cnt > 0u) u_ok_cnt--; }
     u_valid = (u_ok_cnt >= 2u) ? 1u : 0u;
   }
 
@@ -2095,12 +2131,13 @@ volatile uint8_t    mc_trace_dump_req = 0u;
    Запись идёт постоянно, пока не сработал триггер по расхождению задания и
    энкодера. После срабатывания пишется ещё TRACE_POST_N отсчётов, и только
    потом кольцо замирает и уходит на выгрузку. Так в файл попадает и то, что
-   было ДО события: пост-запись плюс остаток кольца — примерно 0.57 с истории
-   до триггера и 0.57 с после.
+   было ДО события: пост-запись плюс остаток кольца — примерно 0.42 с истории
+   до триггера и 0.15 с после (пост-запись меньше кольца, иначе предыстория
+   вытесняется целиком).
    Снимок по TD0 (просто TD) работает как раньше: выгружается то, что уже
    лежит в кольце, без ожидания события. */
 #define TRACE_TRIG_RPM  200      /* порог |задание − энкодер|, об/мин */
-#define TRACE_POST_N    128u     /* сколько отсчётов писать после триггера */
+#define TRACE_POST_N    32u      /* пост-запись; остальные 96 записей — предыстория */
 static uint8_t  trace_arm  = 0u;  /* 1 — ждём триггер */
 static uint8_t  trace_trig = 0u;  /* 1 — сработал, идёт пост-запись */
 static uint16_t trace_post = 0u;
