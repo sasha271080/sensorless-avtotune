@@ -99,6 +99,11 @@ extern volatile uint32_t speed_loop_div;
 extern volatile uint32_t enc_win_us;
 #define RAMP_PERIOD_US      40000u
 #define TELEM_PERIOD_US    100000u   /* 10 Гц: панели хватает, канал разгружен */
+/* Максимальная длина кадра телеметрии — ОДИН размер для всех буферов:
+   sbuf в mc.c и tx_buf в mc_wifi.c. Кадр реально доходит до ~1200 Б
+   (профиль + 7-значные счётчики), поэтому 1024 не хватало: Wi-Fi молча
+   выбрасывал кадр, и панель писала «STM молчит» (03.12.2026). */
+#define TELEM_FRAME_MAX    1280u
 
 /* ==========================================================================
  *  3. ЗАЩИТЫ
@@ -176,6 +181,7 @@ extern int32_t zone_ki[ZONES_N];
 extern int32_t zone_kd[ZONES_N];
 extern volatile uint8_t mc_zone_dump_req;
 void mc_zones_default(void);
+void mc_zones_work(void);
 void mc_zones_fix(void);
 
 /* --- режимы --- */

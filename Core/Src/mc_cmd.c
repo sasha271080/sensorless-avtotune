@@ -330,6 +330,9 @@ void mc_cmd_parse(const uint8_t *buf, uint32_t len)
     return;
   }
   if (match(buf, len, "ZR", 2)) { if (!mc_cal_busy()) mc_zones_default(); return; }
+  /* ZP — поднять рабочую точку 03.12.2026 (узел 2000 = 2014/400/48).
+     Отдельно от ZR, чтобы «завод» и «рабочая точка» не путались. */
+  if (match(buf, len, "ZP", 2)) { if (!mc_cal_busy()) mc_zones_work(); return; }
 
   if (buf[0] == 'Z' && len >= 4 && buf[1] >= '0' && buf[1] <= '9')
   {

@@ -408,17 +408,23 @@ volatile int32_t  mc_rpm_meas = 0;
 volatile uint8_t  spd_src    = 0;
 volatile uint8_t  spd_act    = 0;
 /* Модельный режим (SP1/SP2): отдельные множители коэффициентов и заморозка
-   адаптаций. По умолчанию — диагностический профиль: Kp 40 %, Ki 10 %,
-   Kd 0, est_scale/ripple/sp_ff заморожены.
-   Вернуть штатное поведение: MK1000 MI1000 MD1000 MF0 MR0 MQ0. */
-volatile uint16_t mc_model_kp_pm = 400u;
-volatile uint16_t mc_model_ki_pm = 100u;
-volatile uint16_t mc_model_kd_pm = 0u;
+   адаптаций. По умолчанию — рабочая точка 03.12.2026: Kp 160 % (MK1600),
+   Ki 100 % (MI1000), Kd 40 % (MD400), заводская таблица (MT0),
+   est_scale/ripple заморожены, FF включена (MQ0); SL=2.
+   Профиль можно менять командами и сохранять кнопкой «Сохранить в Flash»
+   (отдельная запись после Cfg_t).
+   Вернуть штатное поведение: MK1000 MI1000 MD1000 MF0 MR0 MQ1 MT1; SL16. */
+volatile uint16_t mc_model_kp_pm = 1600u;
+volatile uint16_t mc_model_ki_pm = 1000u;
+volatile uint16_t mc_model_kd_pm = 400u;
 volatile uint8_t  mc_model_freeze_scale = 1u;
 volatile uint8_t  mc_model_ripple_off   = 1u;
-volatile uint8_t  mc_model_ff_off       = 1u;
+volatile uint8_t  mc_model_ff_off       = 0u;
 /* 0 — фабричная таблица kФ (для сравнения с рабочей прошивкой), 1 — калиброванная. */
-volatile uint8_t  mc_model_tab_sel      = 1u;
+volatile uint8_t  mc_model_tab_sel      = 0u;
+/* 1 — профиль принят из Flash. Нужен телеметрии: видно, перекрыл ли
+   сохранённый профиль запечённый (так 03.12.2026 пропала жёсткость). */
+volatile uint8_t  mc_model_cfg_loaded   = 0u;
 volatile int32_t  mc_rpm_est = 0;
 /* Скорость по энкодеру отдельной цепочкой: защиты берут её, а не тот
    источник, по которому идёт управление. */
@@ -440,7 +446,10 @@ volatile int32_t pid_kp = 300, pid_ki = 110, pid_kd = 260;
    pid_kp/ki/kd теперь показывают «что действует сейчас», их пишет автомат,
    и раньше из-за этого ручной режим стартовал с авто-значений. */
 volatile int32_t kp_user = 300, ki_user = 110, kd_user = 260;
-volatile int32_t ci_kp  = 5, ci_ki  = 250;    /* контур тока — как в рабочем архиве */
+/* Контур тока — рабочая точка 03.12.2026: 300/400 (так во всех логах).
+   Прежний дефолт 5/250 из старого архива делал контур почти разомкнутым,
+   и после CF мотор остался бы без нормального регулирования тока. */
+volatile int32_t ci_kp  = 300, ci_ki  = 400;
 
 /* NC — нелинейный (быстрый) коэффициент контура тока: при ошибке больше
    NC-порога считать с умноженным CP, чтобы ток выходил на предел за такты,
@@ -456,7 +465,7 @@ volatile uint8_t  pid_auto = 1;
 volatile uint8_t  mc_zone_dump_req = 0;   /* запрос выдачи таблицы зон */
 volatile uint32_t rpm_filt_shift = 2;     /* FR — сдвиг фильтра оборотов */
 volatile uint32_t derr_filt_shift = 2;    /* FD — сдвиг фильтра D-звена   */
-volatile uint32_t speed_loop_div = 16;     /* SL — делитель контура скорости */
+volatile uint32_t speed_loop_div = 2;      /* SL — делитель контура скорости (рабочая точка 03.12.2026) */
 volatile uint8_t  pid_ripple = 1;
 volatile uint8_t  torque_limit = 1;
 volatile uint8_t  thermal_enable = 0;
@@ -565,10 +574,13 @@ static uint32_t telem_last_us = 0;
 static uint32_t loop_alive_us = 0;
 static uint32_t enc_fault_us = 0;
 
-static char sbuf[2][1024];            /* двойной буфер JSON: худший кадр ~712 байт,
-                                         плюс запас на длинные числа (ovr, eok) */
+/* Двойной буфер JSON. Кадр доходит до ~1200 Б (профиль mk/mi/md/bk/
+   bki/bkd/mcf + 7-значные счётчики), поэтому 1024 не хватало: snprintf
+   обрезал его, и телеметрия замолкала — панель писала «STM молчит»
+   (03.12.2026). Размер общий с tx_buf в mc_wifi.c — TELEM_FRAME_MAX. */
+static char sbuf[2][TELEM_FRAME_MAX];
 static uint8_t jsel = 0;
-static uint8_t txbuf[2][128 + 512];   /* двойной буфер O-кадров */
+static uint8_t txbuf[2][64 + 512];    /* двойной буфер O-кадров: заголовок + сэмплы */
 static uint8_t txsel = 0;
 static int16_t diff[ADC_HALF_SETS];
 
@@ -625,6 +637,35 @@ static uint32_t cfg_crc_n(const Cfg_t *c, uint32_t len)
 static uint32_t cfg_crc(const Cfg_t *c)
 {
   return cfg_crc_n(c, (uint32_t)sizeof(Cfg_t));
+}
+
+/* Модельный профиль SP1/SP2 — отдельная запись в той же странице конфига,
+   после Cfg_t. Старые прошивки её не писали: magic не совпадёт, останутся
+   дефолты из инициализаторов. */
+#define MODEL_CFG_MAGIC 0x4D4F4432u   /* "MOD2" — профиль версионирован */
+/* Версия семантики запечённых дефолтов MK/MI/MD/MF/MR/MQ/MT. Поднимать
+   КАЖДЫЙ раз, когда меняются значения в инициализаторах mc_model_*:
+   иначе сохранённый во Flash профиль молча перекроет новую рабочую точку
+   после перепрошивки (именно так пропала жёсткость 03.12.2026). */
+#define MC_MODEL_FW_VER 2u
+#define MODEL_CFG_OFF   768u          /* байт от начала страницы конфига */
+
+typedef struct
+{
+  uint32_t magic;
+  uint32_t kp_pm, ki_pm, kd_pm;
+  uint32_t flags;   /* bit0 freeze, bit1 ripple_off, bit2 ff_off, bit3 tab_sel */
+  uint32_t fw_ver;  /* версия профиля, для которой запись валидна */
+  uint32_t crc;
+} ModelCfg_t;
+
+static uint32_t model_cfg_crc(const ModelCfg_t *m)
+{
+  const uint8_t *p = (const uint8_t *)m;
+  uint32_t crc = 0xA5A5A5A5u;
+  for (uint32_t i = 0; i < sizeof(ModelCfg_t) - 4u; i++)
+    crc = (crc << 5) ^ (crc >> 27) ^ p[i];
+  return crc;
 }
 
 /* Размер записи, сделанной прошлой версией прошивки (0 — запись битая):
@@ -707,6 +748,23 @@ void mc_cfg_save(void)
     const uint32_t *p = (const uint32_t *)&cfg;
     for (uint32_t i = 0; i < sizeof(Cfg_t) / 4u; i++)
       HAL_FLASH_Program(FLASH_TYPEPROGRAM_WORD, CFG_FLASH_ADDR + i * 4u, p[i]);
+
+    /* Модельный профиль SP1/SP2 — отдельной записью после Cfg_t. */
+    ModelCfg_t m = {0};
+    m.magic = MODEL_CFG_MAGIC;
+    m.kp_pm = mc_model_kp_pm;
+    m.ki_pm = mc_model_ki_pm;
+    m.kd_pm = mc_model_kd_pm;
+    m.flags = (mc_model_freeze_scale ? 1u : 0u) |
+              (mc_model_ripple_off   ? 2u : 0u) |
+              (mc_model_ff_off       ? 4u : 0u) |
+              (mc_model_tab_sel      ? 8u : 0u);
+    m.fw_ver = MC_MODEL_FW_VER;
+    m.crc = model_cfg_crc(&m);
+    const uint32_t *pm = (const uint32_t *)&m;
+    for (uint32_t i = 0; i < sizeof(ModelCfg_t) / 4u; i++)
+      HAL_FLASH_Program(FLASH_TYPEPROGRAM_WORD,
+                        CFG_FLASH_ADDR + MODEL_CFG_OFF + i * 4u, pm[i]);
   }
   HAL_FLASH_Lock();
 }
@@ -819,6 +877,25 @@ static void cfg_load(void)
   if (c->rsv2 <= 90u) duty_lim_pct = (uint8_t)c->rsv2;
 }
 
+static void model_cfg_load(void)
+{
+  const ModelCfg_t *m = (const ModelCfg_t *)(CFG_FLASH_ADDR + MODEL_CFG_OFF);
+  if (m->magic != MODEL_CFG_MAGIC) return;
+  if (m->crc != model_cfg_crc(m)) return;
+  /* Профиль, записанный при другой версии дефолтов, не применяем:
+     иначе после перепрошивки он молча перекроет запечённую точку. */
+  if (m->fw_ver != MC_MODEL_FW_VER) return;
+
+  if (m->kp_pm <= 2000u) mc_model_kp_pm = (uint16_t)m->kp_pm;
+  if (m->ki_pm <= 2000u) mc_model_ki_pm = (uint16_t)m->ki_pm;
+  if (m->kd_pm <= 2000u) mc_model_kd_pm = (uint16_t)m->kd_pm;
+  mc_model_freeze_scale = (m->flags & 1u) ? 1u : 0u;
+  mc_model_ripple_off   = (m->flags & 2u) ? 1u : 0u;
+  mc_model_ff_off       = (m->flags & 4u) ? 1u : 0u;
+  mc_model_tab_sel      = (m->flags & 8u) ? 1u : 0u;
+  mc_model_cfg_loaded   = 1u;   /* профиль из Flash принят — видно в телеметрии */
+}
+
 /* Полный сброс настроек к заводским: стираем страницу конфигурации.
    Вызывается из главного цикла (не из прерывания USB) по флагу. */
 void mc_cfg_reset(void)
@@ -859,15 +936,38 @@ void mc_cfg_reset(void)
 /* Зоны БОЛЬШЕ НЕ const: правятся с ПК командами Z<n><P|I|D|R><число>
    и сохраняются во Flash вместе с остальной конфигурацией. */
 int32_t zone_rpm[ZONES_N] = {  150,  500, 1000, 2000, 4000, 6000 };
-int32_t zone_kp[ZONES_N]  = {  200,  180,  240,  300,  350,  380 };
-int32_t zone_ki[ZONES_N]  = {  100,   90,  110,  130,  140,  150 };
-int32_t zone_kd[ZONES_N]  = {  120,  280,  260,  200,  180,  160 };
+/* Рабочая точка 03.12.2026 (лог 11-05-58): узел 2000 = 2014/400/48.
+   С запечёнными MK1600/MI1000/MD400 это даёт kp=3222, ki=400, kd=19 —
+   уровень рабочей прошивки с энкодером. Узел 1000 оставлен заводским:
+   данных для него нет, а SP1 ниже ~1000 об/мин всё равно не гоняем. */
+int32_t zone_kp[ZONES_N]  = {  200,  180,  240, 2014,  350,  380 };
+int32_t zone_ki[ZONES_N]  = {  100,   90,  110,  400,  140,  150 };
+int32_t zone_kd[ZONES_N]  = {  120,  280,  260,   48,  180,  160 };
 
 /* Значения «с завода» — для команды ZR */
+/* Заводские значения — для ZR, у неё смысл «вернуть завод». */
 static const int32_t zone_rpm_def[ZONES_N] = {  150,  500, 1000, 2000, 4000, 6000 };
 static const int32_t zone_kp_def[ZONES_N]  = {  200,  180,  240,  300,  350,  380 };
 static const int32_t zone_ki_def[ZONES_N]  = {  100,   90,  110,  130,  140,  150 };
 static const int32_t zone_kd_def[ZONES_N]  = {  120,  280,  260,  200,  180,  160 };
+
+/* Рабочая точка 03.12.2026 — отдельный набор для команды ZP.
+   Отдельно от заводского, чтобы ZR оставалась именно сбросом к заводу,
+   а рабочая точка поднималась осознанно одной командой. */
+static const int32_t zone_kp_work[ZONES_N] = {  200,  180,  240, 2014,  350,  380 };
+static const int32_t zone_ki_work[ZONES_N] = {  100,   90,  110,  400,  140,  150 };
+static const int32_t zone_kd_work[ZONES_N] = {  120,  280,  260,   48,  180,  160 };
+
+void mc_zones_work(void)
+{
+  for (int i = 0; i < ZONES_N; i++)
+  {
+    zone_rpm[i] = zone_rpm_def[i];
+    zone_kp[i]  = zone_kp_work[i];
+    zone_ki[i]  = zone_ki_work[i];
+    zone_kd[i]  = zone_kd_work[i];
+  }
+}
 
 void mc_zones_default(void)
 {
@@ -1089,9 +1189,10 @@ static int32_t speed_loop(int32_t sp, int32_t meas, int32_t i_max, uint32_t dt_u
   if (err_c >  clamp_e) err_c =  clamp_e;
   if (err_c < -clamp_e) err_c = -clamp_e;
 
-  /* D по сглаженной ошибке: шум квантования энкодера (60 имп/об) иначе
-     колотит дифференциальную составляющую на малых оборотах */
-  int32_t err_fx = TO_FX(err_c);
+  /* P считаем по клампованной ошибке (защита от сбоя энкодера), а D — по
+     НЕзажатой: при перелёте >200 об/мин ошибка упиралась в кламп, её
+     производная обнулялась, и демпфер выключался ровно на пике выброса. */
+  int32_t err_fx = TO_FX(err);
   sp_err_filt_fx += (err_fx - sp_err_filt_fx) >> (derr_filt_shift >= 1 ? derr_filt_shift : 1);
   int32_t d_fx = sp_err_filt_fx - sp_err_prev_fx;
   sp_err_prev_fx = sp_err_filt_fx;
@@ -1104,6 +1205,16 @@ static int32_t speed_loop(int32_t sp, int32_t meas, int32_t i_max, uint32_t dt_u
   int32_t d_us = (int32_t)(dt_us ? dt_us : 4432u);
   int32_t d_term = (int32_t)(((int64_t)FROM_FX(d_fx) * kd_act * I_CNT_PER_A)
                              / d_us);
+  /* Ограничение D: в SP0 сбой энкодера даёт производную в тысячи об/мин за
+     вызов. Предел — три P-терма на полной ошибке: перелёт гасится, а
+     одиночный выброс не выкручивает уставку. */
+  {
+    int32_t dlim = (int32_t)(((int64_t)SPEED_ERR_CLAMP * kp_act * I_CNT_PER_A)
+                             / 1000000LL) * 3;
+    if (dlim < 200) dlim = 200;
+    if (d_term >  dlim) d_term =  dlim;
+    if (d_term < -dlim) d_term = -dlim;
+  }
 
   int32_t out     = p_term + i_term + d_term;
   int32_t out_sat = clamp(out, 0, i_max);
@@ -1494,7 +1605,7 @@ static void trip_log_add(mc_trip_t t)
    по запросу: и по USB, и по Wi-Fi, кто первый ответил — тот и снял флаг. */
 static void trip_log_dump(void)
 {
-  static char lbuf[1200];
+  static char lbuf[864];   /* 16 записей журнала аварий (~53 Б на запись) */
   int n = snprintf(lbuf, sizeof(lbuf), "{\"tlog\":[");
   uint8_t start = (uint8_t)((trip_log_pos + TRIP_LOG_N - trip_log_cnt) % TRIP_LOG_N);
 
@@ -2384,7 +2495,7 @@ static void button_task(void)
 /* ==========================================================================
  *  ТЕЛЕМЕТРИЯ — формат кадров сохранён, ПК-софт менять не нужно
  * ========================================================================== */
-static char zbuf[384];   /* отчёт AR и дамп зон: 256 было впритык */
+static char zbuf[320];   /* отчёт AR и дамп зон */
 
 static uint8_t zone_try = 0;   /* сколько тиков уже пытались отдать таблицу зон */
 
@@ -3033,9 +3144,13 @@ uint8_t mc_cal_busy(void)
    Модель снята на стенде против энкодера: U = I*R + kФ(I)*w,
    R = 6.0 Ом (EST_R_OHM объявлен выше — им пользуется и автомат пуска),
    kФ — таблица по току с линейной интерполяцией.
-   Ниже EST_I_MIN поток мал, деление шумит — оценка отдаётся нулём
-   (выше по коду это значит «нет достоверных оборотов»). */
+   Ниже EST_I_MIN поток мал, деление шумит — но это верно только пока мала
+   ЭДС. На оборотах (ЭДС больше вольта) оценка держится и при малом токе:
+   иначе на холостом ходу SP1 теряет обратную связь и мотает интегратор
+   (лог 15-17-00: 1290 об/мин, 0.34 А → west=0, затем выброс до 1750).
+   EST_E_MIN ≈ 1 В соответствует ~300 об/мин. */
 #define EST_I_MIN   0.35f
+#define EST_E_MIN   1.0f
 
 /* Шумы одномерного фильтра Калмана, (об/мин)^2. Q — насколько быстро
    обороты могут измениться за такт, R — насколько шумно измерение.
@@ -3144,9 +3259,11 @@ static int32_t est_rpm(int32_t u, int32_t i_cnt)
   est_u_f += ((float)u / 10.0f - est_u_f) * alpha;   /* u приходит в dV */
   est_i_f += ((float)i_cnt - est_i_f) * alpha;
   float i = est_i_f / (float)I_CNT_PER_A;
-  if (i < EST_I_MIN) return 0;
   float e = est_u_f - EST_R_OHM * i;
   if (e <= 0.0f) return 0;
+  /* Малый ток — не помеха, если ЭДС уже заметна: на оборотах kФ·w >> I·R.
+     Ноль отдаём только когда нет ни тока, ни ЭДС (низкие обороты/стоя). */
+  if (i < EST_I_MIN && e < EST_E_MIN) return 0;
   float k = est_kphi(i) * est_scale;
   /* MT0: заводская таблица с масштабом 0.900, как в рабочей прошивке.
      est_scale при этом остаётся свободным множителем адаптации. */
@@ -3306,6 +3423,8 @@ static void telemetry(void)
       "\"trate\":%lu,\"timax\":%lu,\"tfloor\":%lu,\"thold\":%lu,"
       "\"iref\":%ld,\"duty\":%lu,\"trip\":%u,\"kp\":%ld,\"ki\":%ld,\"kd\":%ld,"
       "\"kpu\":%ld,\"kiu\":%ld,\"kdu\":%ld,\"kpm\":%ld,\"kdm\":%ld,"
+      /* Модельный профиль и база зон: без них лог не объясняет усиления */
+      "\"mk\":%u,\"mi\":%u,\"md\":%u,\"bk\":%ld,\"bki\":%ld,\"bkd\":%ld,\"mcf\":%u,"
       "\"cikp\":%ld,\"ciki\":%ld,\"ovr\":%lu,\"tfr\":%lu,\"uok\":%lu,\"ubs\":%lu,\"tfo\":%lu,\"esp\":%lu,\"eduty\":%lu,"
       "\"eg\":%lu,\"eok\":%lu,"
       "\"bst\":%u,\"bt\":%lu,"
@@ -3339,6 +3458,9 @@ static void telemetry(void)
          показывает и «что выставили», и «что реально работает» */
       (long)kp_user, (long)ki_user, (long)kd_user,
       (long)kp_mul, (long)kd_mul,
+      (unsigned)mc_model_kp_pm, (unsigned)mc_model_ki_pm, (unsigned)mc_model_kd_pm,
+      (long)FROM_FX(kp_base_fx), (long)FROM_FX(ki_base_fx), (long)FROM_FX(kd_base_fx),
+      (unsigned)mc_model_cfg_loaded,
       (long)ci_kp, (long)ci_ki, (unsigned long)adc_overrun,
       (unsigned long)telem_frames, (unsigned long)usb_tx_ok, (unsigned long)usb_busy,
       (unsigned long)telem_fmt_over,
@@ -3983,7 +4105,11 @@ void mc_init(void)
      F103C8 (64 КБ) такой страницы нет — обращения к ней дают HardFault.
      Размер flash — системный регистр 0x1FFFF7E0 (КБ). */
   flash_ok = (*(volatile uint16_t *)0x1FFFF7E0u >= 128u) ? 1u : 0u;
-  if (flash_ok) cfg_load();
+  if (flash_ok)
+  {
+    cfg_load();
+    model_cfg_load();
+  }
   calx_load();      /* калиброванная модель, если сохранена и валидна */
 
   /* TIM2 — счётчик 1 МГц с прерыванием переполнения (расширение до 32 бит) */
