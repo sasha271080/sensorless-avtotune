@@ -1,5 +1,5 @@
 /* ==========================================================================
-   ВЕРСИЯ ПАНЕЛИ 2.48     2026-12-07      таймаут разбора кадра: не замирает на секунды
+   ВЕРСИЯ ПАНЕЛИ 2.49     2026-12-07      опрос 200–300 мс, счётчики brx/hreq, таймаут в uartPump
 
    1.0  базовая панель: телеметрия, команды, TCP-мост, PG-пинг
    1.1  два графика — обороты и ток, выбор серий, пауза, окно 60 с
@@ -47,6 +47,7 @@
         калибровочные средние uav/iav/wav/st, защиты по энкодеру
         отделены от контура скорости
 
+   2.49 опрос панели 200–300 мс (100 мс убран), в /api/info brx и hreq, таймаут кадра и в uartPump.
    2.48 /api/info: rst — причина последнего сброса ESP.`r`n   2.47 таймаут разбора: кадр без закрывающей скобки бросается через 400 мс.
    2.46 Wi-Fi-кадры 5 Гц вместо 10; в /api/info поле gap — максимальный разрыв, мс.
    2.45 линия STM-ESP 230400 вместо 460800: при Wi-Fi UART ESP терял пачки кадров.
@@ -65,7 +66,7 @@
    2.34 главная панель восстановлена; AR показывает только свежий отчёт (X-Cal-Age).
    2.33 AP_PASS/STA_SSID вынесены из публичной копии; AR ждёт свежий отчёт.
    2.32 раздел «Автонастройка»: AT/AX/AR/AS из панели, статус и отчёт AR.
-   Открыли файл в Arduino IDE и в шапке видите 2.48 — версия свежая.
+   Открыли файл в Arduino IDE и в шапке видите 2.49 — версия свежая.
    Номер дублируется в панели: строка «диагностика» и /api/info (поле fw).
    ========================================================================== */
 
@@ -119,7 +120,7 @@
  *  НАСТРОЙКИ
  * ========================================================================== */
 
-#define FW_VERSION      "2.48-sens"
+#define FW_VERSION      "2.49-sens"
 
 /* Должно совпадать с WIFI_BAUD в Core/Inc/mc_wifi.h */
 #define LINK_BAUD       230400u
@@ -230,6 +231,8 @@ static uint32_t lastPingMs   = 0;
 static uint32_t fpsMark      = 0;
 static uint32_t fpsCount     = 0;
 static uint32_t frameGapMax  = 0;   /* максимальный разрыв между кадрами, мс */
+static uint32_t bytesRx      = 0;   /* принято байт по UART */
+static uint32_t httpReq      = 0;   /* обслужено запросов /api/data */
 static uint32_t fpsVal       = 0;
 
 /* Кадр считается свежим, если он не старше STALE_MS. Устаревший кадр панель
@@ -756,8 +759,8 @@ ul.legend b{color:#c9d4e2;min-width:24px;font-weight:600;flex:0 0 auto}
         <button id="csvBtn">Записать CSV</button>
         <select id="pollRate" title="период опроса STM32" style="font:inherit;color:var(--txt);background:#1d2530;border:1px solid var(--line);border-radius:9px;padding:8px 10px">
           <option value="300">опрос 300 мс</option>
+          <option value="200">опрос 200 мс</option>
           <option value="150">опрос 150 мс</option>
-          <option value="100">опрос 100 мс</option>
         </select>
       </div>
       <pre id="termOut">—</pre>
@@ -1457,11 +1460,12 @@ $('chartInfo').textContent='1 А = '+Math.round(icnt())+' отсч.';
 seriesSet(series);
 setPause(paused);
 
-/* Период опроса: STM32 отдаёт кадры 10 Гц, поэтому 100 мс — это каждый
-   кадр без пропусков. 300 мс оставлено по умолчанию: меньше HTTP-запросов,
-   спокойнее Wi-Fi. Выбор запоминается в браузере. */
+/* Период опроса: STM32 отдаёт кадры 5 Гц (200 мс), поэтому чаще 200 мс
+   опрашивать бессмысленно — половина запросов вернёт тот же кадр и только
+   нагрузит HTTP-сервер. 300 мс по умолчанию: меньше запросов, спокойнее
+   Wi-Fi. Выбор запоминается в браузере. */
 var pollMs=parseInt(localStorage.getItem('pollMs'),10);
-if(pollMs!==100&&pollMs!==150&&pollMs!==300) pollMs=300;
+if(pollMs!==150&&pollMs!==200&&pollMs!==300) pollMs=300;
 $('pollRate').value=String(pollMs);
 var pollTimer=setInterval(poll,pollMs);
 $('pollRate').addEventListener('change',function(){
@@ -1676,6 +1680,13 @@ static uint8_t chunk[256];
 
 static void uartPump()
 {
+  /* Таймаут кадра проверяем и здесь: если loop() подвис, а в буфере лежит
+     недобранный кадр, его надо бросить до чтения, иначе он «съест» новый. */
+  if (depth != 0 && (millis() - frameStartMs) > 400u)
+  {
+    depth = 0; flen = 0; framesBad++;
+  }
+
   int avail = Serial.available();
 
   while (avail > 0)
@@ -1686,6 +1697,7 @@ static void uartPump()
 
     bridgeFeed(chunk, got);
     frameFeed(chunk, got);
+    bytesRx += got;
 
     avail = Serial.available();
   }
@@ -1878,6 +1890,7 @@ static void handleCalPage()
 
 static void handleData()
 {
+  httpReq++;
   lastPollMs = millis();
 
   web.sendHeader("Cache-Control", "no-store");
@@ -2006,6 +2019,10 @@ static void handleInfo()
   j += fpsVal;
   j += ",\"gap\":";
   j += frameGapMax;
+  j += ",\"brx\":";
+  j += bytesRx;
+  j += ",\"hreq\":";
+  j += httpReq;
   j += ",\"rst\":\"";
   j += ESP.getResetReason();
   j += "\",";
