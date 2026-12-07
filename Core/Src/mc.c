@@ -2004,9 +2004,11 @@ static void process_block(const volatile uint16_t *buf)
     sum_sq += (int64_t)d * d;
     pot_sum += buf[k * s + 2];
     cl_sum  += buf[k * s + 3];
-    /* Дифференциальный выход датчика напряжения: VOUTP - VOUTN */
+    /* Дифференциальный выход датчика напряжения. На этой плате при «+» на
+       входе делителя VOUTN выше VOUTP, поэтому берём N − P: тогда плюс на
+       клеммах даёт положительное mc_u_dv. Перепаивать входы не нужно. */
     {
-      int32_t ru = (int32_t)buf[k * s + 4] - (int32_t)buf[k * s + 5];
+      int32_t ru = (int32_t)buf[k * s + 5] - (int32_t)buf[k * s + 4];
       u_sum += ru;
       if (ru < u_min) u_min = ru;
       if (ru > u_max) u_max = ru;
