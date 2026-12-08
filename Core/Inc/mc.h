@@ -204,6 +204,11 @@ extern volatile uint8_t mc_u_ok;   /* датчик жив и в диапазон
 extern volatile int32_t mc_temp_x10;  /* оценка температуры обмотки, 0.1 °C */
 extern volatile int32_t mc_r_mohm;    /* оценка сопротивления обмотки, мОм */
 extern volatile int32_t mc_p_loss;    /* мощность потерь в обмотке, Вт */
+
+/* Модель SP1 как текст: точки (ток, kФ) + R. MC_MODEL_NPTS пар (i,k). */
+#define MC_MODEL_NPTS   5u
+uint8_t mc_model_set(const uint16_t *i_ma, const int32_t *k_uv, uint32_t r_mohm);
+void    mc_model_erase(void);
 void mc_u_zero(void);
 void mc_u_span(int32_t millivolts);
 void mc_zones_work(void);

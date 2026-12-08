@@ -25,7 +25,7 @@ static uint8_t  rx_ring[WIFI_RX_RING];
 static uint16_t rx_tail = 0;
 
 /* Сборка команды из потока: копим до '\n' или '\r'. */
-static uint8_t  cmd_buf[64];
+static uint8_t  cmd_buf[96];
 static uint16_t cmd_len = 0;
 
 /* Буфер передачи: DMA читает его асинхронно, поэтому он ОТДЕЛЬНЫЙ от

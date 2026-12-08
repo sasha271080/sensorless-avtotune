@@ -127,6 +127,41 @@ void mc_cmd_parse(const uint8_t *buf, uint32_t len)
   if (match(buf, len, "AX", 2)) { mc_cal_abort_req = 1; inverter_sw = 2; return; }
   if (match(buf, len, "AR", 2)) { mc_cal_dump_req  = 1; return; }
   if (match(buf, len, "AS", 2)) { mc_cal_save_req  = 1; return; }
+  /* MD — выгрузить модель (тот же отчёт, что AR: в нём поле mdl).
+     Только ровно «MD»: MD<число> — это kd модели (профиль MK/MI/MD),
+     поэтому проверяем длину, а не префикс.
+     MX — стереть модель и вернуть заводскую таблицу. */
+  if (len == 2 && match(buf, len, "MD", 2)) { mc_cal_dump_req  = 1; return; }
+  if (len == 2 && match(buf, len, "MX", 2)) { mc_model_erase(); return; }
+  /* ML<10 чисел>,<R мОм> — загрузить модель: пары (ток, kФ) и R.
+     Пример: ML300,7200,450,9800,600,12500,750,15400,900,18200,24000 */
+  if (match(buf, len, "ML", 2) && len > 2)
+  {
+    uint32_t v[2u * MC_MODEL_NPTS + 1u];
+    uint32_t nv = 0u;
+    const uint8_t *p = buf + 2;
+    const uint8_t *e = buf + len;
+    while (p < e && nv < (2u * MC_MODEL_NPTS + 1u))
+    {
+      while (p < e && (*p < '0' || *p > '9')) p++;
+      if (p >= e) break;
+      uint32_t x = 0u;
+      while (p < e && *p >= '0' && *p <= '9') { x = x * 10u + (uint32_t)(*p - '0'); p++; }
+      v[nv++] = x;
+    }
+    if (nv >= 2u * MC_MODEL_NPTS + 1u)
+    {
+      uint16_t im[MC_MODEL_NPTS];
+      int32_t  kv[MC_MODEL_NPTS];
+      for (uint32_t i = 0; i < MC_MODEL_NPTS; i++)
+      {
+        im[i] = (uint16_t)v[2u * i];
+        kv[i] = (int32_t)v[2u * i + 1u];
+      }
+      mc_model_set(im, kv, v[2u * MC_MODEL_NPTS]);
+    }
+    return;
+  }
 
   /* WE1/WE0 — включить/выключить мост телеметрии в Wi-Fi модуль.
      По умолчанию включён (wifi_enable=1). Выключение останавливает

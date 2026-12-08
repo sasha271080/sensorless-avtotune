@@ -1534,7 +1534,7 @@ static uint16_t rst_cnt = 0;
 
 /* Сопротивление обмотки, Ом. Одно на весь проект: им пользуются и оценщик
    скорости (est_rpm), и автомат пуска. */
-#define EST_R_OHM   6.0f
+static float est_r_ohm = 6.0f;   /* R обмотки, Ом: из загруженной модели или 6.0 */
 
 #define MC_SL_PRECHARGE_MS       100u
 #define MC_SL_RAMP_TIMEOUT_MS    2500u
@@ -1796,7 +1796,7 @@ static void mc_sl_start_step(void)
      обороты выше порога, скачок оценки правдоподобен. --- */
   i = (mc_i_meas < 0) ? -mc_i_meas : mc_i_meas;
   u = (uint32_t)(((uint64_t)mc_duty * line_voltage * 141ULL) / 1000ULL / 100ULL);
-  e = (int32_t)u - (int32_t)(((float)i * EST_R_OHM) / (float)I_CNT_PER_A);
+  e = (int32_t)u - (int32_t)(((float)i * est_r_ohm) / (float)I_CNT_PER_A);
 
   drpm = mc_rpm_est - mc_sl_prev_rpm;
   if (drpm < 0) drpm = -drpm;
@@ -2734,7 +2734,7 @@ static void button_task(void)
 /* ==========================================================================
  *  ТЕЛЕМЕТРИЯ — формат кадров сохранён, ПК-софт менять не нужно
  * ========================================================================== */
-static char zbuf[320];   /* отчёт AR и дамп зон */
+static char zbuf[384];   /* отчёт AR/MD и дамп зон */
 
 static uint8_t zone_try = 0;   /* сколько тиков уже пытались отдать таблицу зон */
 
@@ -2848,7 +2848,7 @@ static void cal_accum(uint32_t u, uint32_t i, int32_t w)
  *  точки проверяли именно её; при провале AS ничего не пишет.
  * ========================================================================== */
 #define CAL_FLASH_ADDR  0x0801F800u
-#define CAL_MAGIC       0x43414C31u
+#define CAL_MAGIC       0x43414C32u   /* "CAL2": точки тока и R модели */
 #define CAL_NFIT        5u
 #define CAL_NHOLD       2u
 #define CAL_NPTS        (CAL_NFIT + CAL_NHOLD)
@@ -2860,7 +2860,12 @@ static void cal_accum(uint32_t u, uint32_t i, int32_t w)
 #define CAL_K_MAX_UV    80000
 #define CAL_K_MONO_PCT  10         /* допустимый спад k к соседней точке, % */
 
-static const uint16_t calx_i_ma[CAL_NPTS] =
+static const uint16_t cal_i_def[CAL_NPTS] =
+  { 600u, 900u, 1200u, 1500u, 1800u, 1050u, 1650u };
+
+/* Точки тока модели — теперь часть сохраняемой модели: команда ML меняет
+   их вместе с kФ, поэтому массив не const. */
+static uint16_t calx_i_ma[CAL_NPTS] =
   { 600u, 900u, 1200u, 1500u, 1800u, 1050u, 1650u };
 
 typedef enum
@@ -2876,6 +2881,7 @@ typedef struct
   uint16_t rsv;
   uint16_t i_ma[CAL_NPTS];
   int32_t  k_uv[CAL_NPTS];
+  uint32_t r_mohm;      /* R обмотки модели, мОм */
   uint32_t crc;
 } CalBlob_t;
 
@@ -2912,17 +2918,26 @@ volatile uint8_t mc_cal_start_req = 0u;
 volatile uint8_t mc_cal_abort_req = 0u;
 volatile uint8_t mc_cal_save_req  = 0u;
 volatile uint8_t mc_cal_dump_req  = 0u;
+static volatile uint8_t mc_model_save_req = 0u;  /* ML: записать модель во Flash */
 static volatile uint8_t calx_stop_seen = 0u;  /* выход пропадал между шагами */
 
 static float est_kphi(float i);
 
-static uint32_t calx_crc(const CalBlob_t *b)
+#define CAL_LEGACY_MAGIC 0x43414C31u   /* "CAL1": модель без R */
+#define CAL_LEGACY_CRC   52u            /* CAL1: смещение поля crc */
+
+static uint32_t calx_crc_n(const void *ptr, uint32_t len)
 {
-  const uint8_t *p = (const uint8_t *)b;
+  const uint8_t *p = (const uint8_t *)ptr;
   uint32_t crc = 0xA5A5A5A5u;
-  for (uint32_t i = 0; i < sizeof(CalBlob_t) - 4u; i++)
+  for (uint32_t i = 0; i < len; i++)
     crc = (crc << 5) ^ (crc >> 27) ^ p[i];
   return crc;
+}
+
+static uint32_t calx_crc(const CalBlob_t *b)
+{
+  return calx_crc_n(b, sizeof(CalBlob_t) - 4u);
 }
 
 static void calx_clear(void)
@@ -2982,6 +2997,7 @@ static const int32_t  cal_fb_k_uv[CAL_NFIT] = { 9385, 14278, 19630, 23764, 28431
 
 static void calx_use_fallback(void)
 {
+  for (uint32_t i = 0; i < CAL_NPTS; i++) calx_i_ma[i] = cal_i_def[i];
   for (uint32_t i = 0; i < CAL_NFIT; i++)
   {
     calx_k_uv[i] = cal_fb_k_uv[i];
@@ -2990,6 +3006,7 @@ static void calx_use_fallback(void)
   {
     calx_k_uv[i] = 0;
   }
+  est_r_ohm = 6.0f;
   calx_use_model();
 }
 
@@ -2997,7 +3014,15 @@ static void calx_load(void)
 {
   if (!flash_ok) return;
   const CalBlob_t *b = (const CalBlob_t *)CAL_FLASH_ADDR;
-  if (b->magic != CAL_MAGIC || b->n != CAL_NPTS || b->crc != calx_crc(b))
+  uint8_t legacy = 0u;
+  /* CAL1 (модель без поля R) принимаем с R = 6 мОм, чтобы обновление
+     прошивки не стирало сделанную автонастройку. */
+  if (b->magic == CAL_LEGACY_MAGIC && b->n == CAL_NPTS &&
+      b->crc == calx_crc_n(b, CAL_LEGACY_CRC))
+  {
+    legacy = 1u;
+  }
+  else if (b->magic != CAL_MAGIC || b->n != CAL_NPTS || b->crc != calx_crc(b))
   {
     calx_use_fallback();
     return;
@@ -3009,6 +3034,21 @@ static void calx_load(void)
       calx_use_fallback();
       return;
     }
+  /* Точки тока тоже из модели: фит-точки должны возрастать и попадать
+     в разумный диапазон, иначе модель не применяем. */
+  for (uint32_t i = 0; i < CAL_NFIT; i++)
+  {
+    uint16_t t = b->i_ma[i];
+    if (t < 100u || t > 3000u || (i > 0u && t <= b->i_ma[i - 1u]))
+    {
+      calx_use_fallback();
+      return;
+    }
+  }
+  for (uint32_t i = 0; i < CAL_NPTS; i++) calx_i_ma[i] = b->i_ma[i];
+  est_r_ohm = legacy ? 6.0f
+                     : ((b->r_mohm >= 500u && b->r_mohm <= 200000u)
+                          ? (float)b->r_mohm / 1000.0f : 6.0f);
   for (uint32_t i = 0; i < CAL_NPTS; i++) calx_k_uv[i] = b->k_uv[i];
   calx_use_model();
 }
@@ -3025,6 +3065,8 @@ static void calx_save(void)
     b.i_ma[i] = calx_i_ma[i];
     b.k_uv[i] = calx_k_uv[i];
   }
+  b.crc = 0u;
+  b.r_mohm = (uint32_t)(est_r_ohm * 1000.0f + 0.5f);
   b.crc = calx_crc(&b);
 
   FLASH_EraseInitTypeDef f = {0};
@@ -3055,6 +3097,49 @@ static void calx_save(void)
   }
 }
 
+/* --- Модель как текст (MD/ML/MX) ---------------------------------------
+   ML<10 чисел>,<R мОм>: точки (ток, kФ) и R. Уходит в страницу калибровки.
+   MX — стереть и вернуть заводскую таблицу. */
+uint8_t mc_model_set(const uint16_t *i_ma, const int32_t *k_uv, uint32_t r_mohm)
+{
+  if (mc_inverter_on) return 0u;    /* модель меняют на стоянке */
+  for (uint32_t i = 0; i < CAL_NFIT; i++)
+  {
+    if (i_ma[i] < 100u || i_ma[i] > 3000u) return 0u;
+    if (k_uv[i] <= 0 || k_uv[i] > 200000)   return 0u;
+    if (i > 0u && i_ma[i] <= i_ma[i - 1u])  return 0u;
+  }
+  if (r_mohm < 500u || r_mohm > 200000u) return 0u;
+
+  for (uint32_t i = 0; i < CAL_NPTS; i++)
+  {
+    calx_i_ma[i] = (i < CAL_NFIT) ? i_ma[i] : 0u;
+    calx_k_uv[i] = (i < CAL_NFIT) ? k_uv[i] : 0;
+  }
+  est_r_ohm = (float)r_mohm / 1000.0f;
+  calx_use_model();
+  mc_model_save_req = 1u;   /* запись во Flash — в главном цикле */
+  return 1u;
+}
+
+void mc_model_erase(void)
+{
+  if (mc_inverter_on) return;   /* только на стоянке */
+  calx_use_fallback();
+  if (flash_ok)
+  {
+    FLASH_EraseInitTypeDef f = {0};
+    uint32_t err = 0;
+    f.TypeErase   = FLASH_TYPEERASE_PAGES;
+    f.PageAddress = CAL_FLASH_ADDR;
+    f.NbPages     = 1;
+    HAL_FLASH_Unlock();
+    HAL_FLASHEx_Erase(&f, &err);
+    HAL_FLASH_Lock();
+  }
+  calx_save_ok = 0u;
+}
+
 static void calx_report(void)
 {
   uint32_t tgt = (calx_idx < CAL_NPTS) ? calx_i_ma[calx_idx] : 0u;
@@ -3077,9 +3162,20 @@ static void calx_report(void)
   }
   {
     int m = snprintf(zbuf + n, sizeof(zbuf) - n,
-                     "],\"err\":[%u,%u],\"emax\":[%u,%u]}}\r\n",
+                     "],\"err\":[%u,%u],\"emax\":[%u,%u],\"mdl\":\"",
                      (unsigned)calx_err_pm[0], (unsigned)calx_err_pm[1],
                      (unsigned)calx_hmax[0], (unsigned)calx_hmax[1]);
+    if (m < 0 || m >= (int)sizeof(zbuf) - n) { calx_rep_over = 1u; mc_cal_dump_req = 0u; return; }
+    n += m;
+    for (uint32_t i = 0; i < CAL_NFIT; i++)
+    {
+      m = snprintf(zbuf + n, sizeof(zbuf) - n, "%u,%ld,",
+                   (unsigned)calx_i_ma[i], (long)calx_k_uv[i]);
+      if (m < 0 || m >= (int)sizeof(zbuf) - n) { calx_rep_over = 1u; mc_cal_dump_req = 0u; return; }
+      n += m;
+    }
+    m = snprintf(zbuf + n, sizeof(zbuf) - n, "%lu\"}}\r\n",
+                 (unsigned long)(uint32_t)(est_r_ohm * 1000.0f + 0.5f));
     if (m < 0 || m >= (int)sizeof(zbuf) - n) { calx_rep_over = 1u; mc_cal_dump_req = 0u; return; }
     n += m;
   }
@@ -3159,6 +3255,11 @@ static void calx_step(void)
     mc_cal_save_req = 0u;
     if (calx_state == CALX_DONE && calx_pass && !mc_inverter_on) calx_save();
   }
+  if (mc_model_save_req)
+  {
+    mc_model_save_req = 0u;
+    if (!mc_inverter_on) calx_save();      /* ML: модель во Flash */
+  }
   if (mc_cal_dump_req) { calx_report(); return; }
 
   /* Пока идёт сбор, пропажа выхода или авария — немедленный отказ:
@@ -3229,7 +3330,7 @@ static void calx_step(void)
         int32_t i_ma = (cal_i * 1000) / I_CNT_PER_A;   /* среднее за окно */
         int32_t tgt  = (int32_t)calx_i_ma[calx_idx];
         float i_a = (float)cal_i / (float)I_CNT_PER_A;
-        float e_v = (float)cal_u / 10.0f - EST_R_OHM * i_a;
+        float e_v = (float)cal_u / 10.0f - est_r_ohm * i_a;
         float w   = (float)cal_w;
         /* Окна точки должны идти подряд: невалидное окно обнуляет набор. */
         if (!cal_st)
@@ -3300,7 +3401,7 @@ static void calx_step(void)
         int32_t i_ma = (cal_i * 1000) / I_CNT_PER_A;   /* среднее за окно */
         int32_t tgt  = (int32_t)calx_i_ma[calx_idx];
         float i_a = (float)cal_i / (float)I_CNT_PER_A;
-        float e_v = (float)cal_u / 10.0f - EST_R_OHM * i_a;
+        float e_v = (float)cal_u / 10.0f - est_r_ohm * i_a;
         float w   = (float)cal_w;
         float k   = calx_k_cand(i_a);
         if (!cal_st)
@@ -3381,7 +3482,7 @@ uint8_t mc_cal_busy(void)
 
 /* --- Оценщик оборотов без датчика -------------------------------------
    Модель снята на стенде против энкодера: U = I*R + kФ(I)*w,
-   R = 6.0 Ом (EST_R_OHM объявлен выше — им пользуется и автомат пуска),
+   R = 6.0 Ом (est_r_ohm объявлен выше — им пользуется и автомат пуска),
    kФ — таблица по току с линейной интерполяцией.
    Ниже EST_I_MIN поток мал, деление шумит — но это верно только пока мала
    ЭДС. На оборотах (ЭДС больше вольта) оценка держится и при малом токе:
@@ -3498,7 +3599,7 @@ static int32_t est_rpm(int32_t u, int32_t i_cnt)
   est_u_f += ((float)u / 10.0f - est_u_f) * alpha;   /* u приходит в dV */
   est_i_f += ((float)i_cnt - est_i_f) * alpha;
   float i = est_i_f / (float)I_CNT_PER_A;
-  float e = est_u_f - EST_R_OHM * i;
+  float e = est_u_f - est_r_ohm * i;
   if (e <= 0.0f) return 0;
   /* Малый ток — не помеха, если ЭДС уже заметна: на оборотах kФ·w >> I·R.
      Ноль отдаём только когда нет ни тока, ни ЭДС (низкие обороты/стоя). */
@@ -4317,7 +4418,7 @@ uint32_t mc_stack_used(void)
    разбирать команды прямо в USB-прерывании нельзя: Wi-Fi-задача зовёт ту же
    функцию из главного цикла. ISR копирует пакет, разбор — mc_usb_cmd_poll()
    в главном цикле, по одному в такт. */
-static uint8_t  usb_cmd_buf[64];
+static uint8_t  usb_cmd_buf[96];
 static volatile uint16_t usb_cmd_len = 0u;
 static volatile uint8_t  usb_cmd_pending = 0u;
 
@@ -4332,7 +4433,7 @@ void mc_usb_cmd_put(const uint8_t *buf, uint32_t len)
 
 void mc_usb_cmd_poll(void)
 {
-  uint8_t tmp[64];
+  uint8_t tmp[96];
   uint16_t n;
 
   if (!usb_cmd_pending) return;
