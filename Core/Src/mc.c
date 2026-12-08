@@ -458,6 +458,8 @@ static int32_t    th_pct     = 0;   /* доля до 150 °C, 0..1000 */
 static int32_t    th_hot     = 0;   /* 1, если T > 130 °C */
 static int32_t    th_eta     = 0;   /* оценка времени до 150 °C, с (0 = не греется) */
 static uint32_t   th_last_us = 0;
+static uint64_t   th_i2_acc  = 0;   /* накопленный mc_rms_sq по блокам */
+static uint32_t   th_i2_n    = 0;   /* сколько блоков накоплено */
 
 static void thermal_tick(void)
 {
@@ -467,9 +469,14 @@ static void thermal_tick(void)
   if (dt < 0.01f) return;               /* слишком часто — не считаем */
   if (dt > 0.5f)  dt = 0.5f;            /* пауза (отладка) — не разгоняем модель */
 
-  /* Потери I²R — по ДЕЙСТВУЮЩЕМУ току: при прерывистом токе на малой
-     скважности средний занижает нагрев в разы. Щётки — по среднему. */
-  float i_rms = (float)mc_rms / (float)I_CNT_PER_A;
+  /* Потери I²R — по ДЕЙСТВУЮЩЕМУ току, усреднённому за интервал: квадрат
+     тока копится по блокам (см. process_block), поэтому один «тихий»
+     блок не занижает нагрев. Щётки — по среднему току. */
+  float rms2 = (th_i2_n > 0u) ? ((float)th_i2_acc / (float)th_i2_n)
+                              : 0.0f;   /* блоков не было — тока нет */
+  th_i2_acc = 0u;
+  th_i2_n   = 0u;
+  float i_rms = sqrtf(rms2) / (float)I_CNT_PER_A;
   float i_avg = (float)mc_i_meas / (float)I_CNT_PER_A;
   float ai    = (i_avg < 0.0f) ? -i_avg : i_avg;
   float t_c   = (float)mc_temp_x10 / 10.0f;
@@ -2157,6 +2164,10 @@ static void process_block(const volatile uint16_t *buf)
   mc_i_meas = FROM_FX(i_filt_fx);
 
   mc_rms_sq = (uint32_t)(sum_sq / (int64_t)n);
+  /* Для тепловой модели: копим квадрат тока по блокам, чтобы I²R считался
+     по среднему за интервал 100 мс, а не по одному случайному блоку. */
+  th_i2_acc += mc_rms_sq;
+  th_i2_n++;
   mc_peak = (uint32_t)peak_raw;
 
   /* --- Калибровка нуля датчика тока при duty=0 и выключенном инверторе.
