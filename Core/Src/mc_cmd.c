@@ -134,22 +134,32 @@ void mc_cmd_parse(const uint8_t *buf, uint32_t len)
   if (len == 2 && match(buf, len, "MD", 2)) { mc_cal_dump_req  = 1; return; }
   if (len == 2 && match(buf, len, "MX", 2)) { mc_model_erase(); return; }
   /* ML<10 чисел>,<R мОм> — загрузить модель: пары (ток, kФ) и R.
-     Пример: ML300,7200,450,9800,600,12500,750,15400,900,18200,24000 */
+     Пример: ML300,7200,450,9800,600,12500,750,15400,900,18200,24000
+     Разбор строгий: ровно 11 полей, каждое 1…7 цифр, только запятые —
+     без пропуска «мусора», чтобы 30-значное число не завернулось в uint32. */
   if (match(buf, len, "ML", 2) && len > 2)
   {
     uint32_t v[2u * MC_MODEL_NPTS + 1u];
-    uint32_t nv = 0u;
-    const uint8_t *p = buf + 2;
-    const uint8_t *e = buf + len;
-    while (p < e && nv < (2u * MC_MODEL_NPTS + 1u))
+    uint32_t nv = 0u, x = 0u, digs = 0u;
+    uint8_t okp = 1u;
+    for (uint32_t i = 2u; i <= len && okp; i++)
     {
-      while (p < e && (*p < '0' || *p > '9')) p++;
-      if (p >= e) break;
-      uint32_t x = 0u;
-      while (p < e && *p >= '0' && *p <= '9') { x = x * 10u + (uint32_t)(*p - '0'); p++; }
-      v[nv++] = x;
+      uint8_t c = (i < len) ? buf[i] : (uint8_t)',';
+      if (c == ',')
+      {
+        if (digs == 0u || nv >= (2u * MC_MODEL_NPTS + 1u)) { okp = 0u; break; }
+        v[nv++] = x;
+        x = 0u;
+        digs = 0u;
+      }
+      else if (c >= '0' && c <= '9')
+      {
+        if (++digs > 7u) { okp = 0u; break; }
+        x = x * 10u + (uint32_t)(c - '0');
+      }
+      else { okp = 0u; break; }
     }
-    if (nv >= 2u * MC_MODEL_NPTS + 1u)
+    if (okp && nv == 2u * MC_MODEL_NPTS + 1u)
     {
       uint16_t im[MC_MODEL_NPTS];
       int32_t  kv[MC_MODEL_NPTS];

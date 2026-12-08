@@ -1,5 +1,5 @@
 /* ==========================================================================
-   ВЕРСИЯ ПАНЕЛИ 2.54     2026-12-08      модель SP1 как строка: MD/ML/MX, выбор мотора
+   ВЕРСИЯ ПАНЕЛИ 2.55     2026-12-08      модель: строгий ML, контрольные точки, подтверждение
 
    1.0  базовая панель: телеметрия, команды, TCP-мост, PG-пинг
    1.1  два графика — обороты и ток, выбор серий, пауза, окно 60 с
@@ -47,7 +47,7 @@
         калибровочные средние uav/iav/wav/st, защиты по энкодеру
         отделены от контура скорости
 
-   2.54 модель SP1 переносима: MD — скачать (поле mdl в отчёте), ML<i,k,...,R>
+   2.55 строгий разбор ML (11 полей по ≤7 цифр), контрольные точки AT — середины пар, ML только при снятом выходе; буферы 128.`r`n   2.54 модель SP1 переносима: MD — скачать (поле mdl в отчёте), ML<i,k,...,R>
         — записать (точки тока, kФ, R), MX — стереть; /cal хранит модели
         браузера под именем (370 Вт и мясорубка) без перезаписи настроек.
    2.53 тепло: доля до 150 °C (thp), флаг «горячо» (thf), прогноз времени (tht).
@@ -73,7 +73,7 @@
    2.34 главная панель восстановлена; AR показывает только свежий отчёт (X-Cal-Age).
    2.33 AP_PASS/STA_SSID вынесены из публичной копии; AR ждёт свежий отчёт.
    2.32 раздел «Автонастройка»: AT/AX/AR/AS из панели, статус и отчёт AR.
-   Открыли файл в Arduino IDE и в шапке видите 2.54 — версия свежая.
+   Открыли файл в Arduino IDE и в шапке видите 2.55 — версия свежая.
    Номер дублируется в панели: строка «диагностика» и /api/info (поле fw).
    ========================================================================== */
 
@@ -127,7 +127,7 @@
  *  НАСТРОЙКИ
  * ========================================================================== */
 
-#define FW_VERSION      "2.54-sens"
+#define FW_VERSION      "2.55-sens"
 
 /* Должно совпадать с WIFI_BAUD в Core/Inc/mc_wifi.h */
 #define LINK_BAUD       230400u
@@ -1645,7 +1645,7 @@ static bool cmdAllowed(const String &c)
   const char *s = c.c_str();
   size_t n = c.length();
 
-  if (n < 1 || n > 96) return false;
+  if (n < 1 || n > 128) return false;
   for (size_t i = 0; i < n; i++)
     if (s[i] < 0x21 || s[i] > 0x7e) return false;   /* без пробелов и управляющих */
 
@@ -1903,7 +1903,7 @@ function mselFill(){var o=mload(),s=$('msel'),cur=s.value;s.innerHTML='';var ks=
 function mdl(){return String($('min').value||'').replace(/\s+/g,'')}
 function fresh(){var t0=Date.now();return new Promise(function(res){var iv=setInterval(async function(){try{var rc=await fetch('/api/cal',{cache:'no-store'});var ag=Number(rc.headers.get('X-Cal-Age'));var tx=await rc.text();if(rc.ok&&tx!=='{}'&&tx.length>2&&Number.isFinite(ag)&&ag<=3000){clearInterval(iv);var j=null;try{j=JSON.parse(tx)}catch(e){}res(j&&j.cal?j.cal:null);return;}}catch(e){} if(Date.now()-t0>3000){clearInterval(iv);res(null);}},150);});}
 $('mget').onclick=async function(){ $('mm').textContent='MD…'; if(!(await cmd('MD'))){$('mm').textContent='MD: нет связи';return;} var c=await fresh(); if(!c||c.mdl===undefined){$('mm').textContent='нет отчёта с моделью';return;} $('min').value=c.mdl; $('mm').textContent='модель получена: '+c.mdl; };
-$('mset').onclick=async function(){ if(st && st.on){ $('mm').textContent='ML: сначала остановите мотор'; return; } var m=mdl(); if(!/^\d+(,\d+){10}$/.test(m)){$('mm').textContent='нужно 11 чисел через запятую: 5×(ток,kФ) и R';return;} if(!(await cmd('ML'+m))){$('mm').textContent='ML: нет связи';return;} await new Promise(function(r){setTimeout(r,350)}); $('mm').textContent='ML отправлен, проверяю…'; if(!(await cmd('MD'))){$('mm').textContent='ML отправлен (MD не ответил)';return;} var c=await fresh(); if(!c||c.mdl===undefined){$('mm').textContent='ML отправлен, отчёт не пришёл';return;} $('min').value=c.mdl; $('mm').textContent=((c.mdl===m)?'модель записана и сохранена':'модель в FLASH другая: '+c.mdl)+(c.mr?' · отказов '+c.mr:''); };
+$('mset').onclick=async function(){ if(st && st.on){ $('mm').textContent='ML: сначала остановите мотор'; return; } if(!confirm('Записать модель в STM и во Flash?'))return; var m=mdl(); if(!/^\d+(,\d+){10}$/.test(m)){$('mm').textContent='нужно 11 чисел через запятую: 5×(ток,kФ) и R';return;} if(!(await cmd('ML'+m))){$('mm').textContent='ML: нет связи';return;} await new Promise(function(r){setTimeout(r,350)}); $('mm').textContent='ML отправлен, проверяю…'; if(!(await cmd('MD'))){$('mm').textContent='ML отправлен (MD не ответил)';return;} var c=await fresh(); if(!c||c.mdl===undefined){$('mm').textContent='ML отправлен, отчёт не пришёл';return;} $('min').value=c.mdl; $('mm').textContent=((c.mdl===m)?'модель записана и сохранена':'модель в FLASH другая: '+c.mdl)+(c.mr?' · отказов '+c.mr:''); };
 $('mclr').onclick=async function(){ if(st && st.on){ $('mm').textContent='MX: сначала остановите мотор'; return; } if(!confirm('Стереть модель и вернуть заводскую таблицу 370 Вт?'))return; if(!(await cmd('MX'))){$('mm').textContent='MX: нет связи';return;} await new Promise(function(r){setTimeout(r,350)}); $('mm').textContent='стёрто; заводская модель в RAM'; await cmd('MD'); var c=await fresh(); if(c&&c.mdl!==undefined){$('min').value=c.mdl; $('mm').textContent='заводская: '+c.mdl+(c.mr?' · отказов '+c.mr:'');} };
 $('msel').onchange=function(){var o=mload();if(o[this.value]!==undefined)$('min').value=o[this.value];};
 $('msave').onclick=function(){ var m=mdl(); if(!/^\d+(,\d+){10}$/.test(m)){$('mm').textContent='сохранять нечего: формат неверен';return;} var n=prompt('Имя модели','370 Вт'); if(!n)return; var o=mload(); o[n]=m; msave(o); $('msel').value=n; $('mm').textContent='сохранено в браузере: '+n; };

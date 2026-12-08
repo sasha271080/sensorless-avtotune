@@ -3016,10 +3016,13 @@ static void calx_load(void)
   if (!flash_ok) return;
   const CalBlob_t *b = (const CalBlob_t *)CAL_FLASH_ADDR;
   uint8_t legacy = 0u;
-  /* CAL1 (модель без поля R) принимаем с R = 6 мОм, чтобы обновление
-     прошивки не стирало сделанную автонастройку. */
+  /* У CAL1 поле crc лежало по смещению 52 — на месте нового r_mohm.
+     Поэтому b->crc (смещение 56) для старой записи читает мусор:
+     старый CRC берём явно по смещению. */
+  uint32_t legacy_crc = 0u;
+  memcpy(&legacy_crc, (const uint8_t *)b + CAL_LEGACY_CRC, sizeof(legacy_crc));
   if (b->magic == CAL_LEGACY_MAGIC && b->n == CAL_NPTS &&
-      b->crc == calx_crc_n(b, CAL_LEGACY_CRC))
+      legacy_crc == calx_crc_n(b, CAL_LEGACY_CRC))
   {
     legacy = 1u;
   }
@@ -3103,11 +3106,15 @@ static void calx_save(void)
    MX — стереть и вернуть заводскую таблицу. */
 uint8_t mc_model_set(const uint16_t *i_ma, const int32_t *k_uv, uint32_t r_mohm)
 {
-  uint8_t bad = (mc_inverter_on != 0u) ? 1u : 0u;   /* меняют на стоянке */
+  uint8_t bad = 0u;
+  /* Модель меняют только на полностью остановленном мосту: выход снят,
+     задание тока нулевое, вал не выбегает. */
+  if (mc_inverter_on || mc_duty != 0u || mc_i_ref != 0 ||
+      mc_rpm_meas > 30 || mc_rpm_meas < -30) bad = 1u;
   for (uint32_t i = 0; i < CAL_NFIT && !bad; i++)
   {
     if (i_ma[i] < 100u || i_ma[i] > 3000u) bad = 1u;
-    else if (k_uv[i] <= 0 || k_uv[i] > 200000) bad = 1u;
+    else if (k_uv[i] < CAL_K_MIN_UV || k_uv[i] > CAL_K_MAX_UV) bad = 1u;
     else if (i > 0u && i_ma[i] <= i_ma[i - 1u]) bad = 1u;
     /* kФ последовательного мотора растёт с током: спад к соседней точке
        допускаем не больше CAL_K_MONO_PCT (шум калибровки), но не разворот. */
@@ -3123,18 +3130,34 @@ uint8_t mc_model_set(const uint16_t *i_ma, const int32_t *k_uv, uint32_t r_mohm)
 
   for (uint32_t i = 0; i < CAL_NPTS; i++)
   {
-    calx_i_ma[i] = (i < CAL_NFIT) ? i_ma[i] : 0u;
-    calx_k_uv[i] = (i < CAL_NFIT) ? k_uv[i] : 0;
+    if (i < CAL_NFIT)
+    {
+      calx_i_ma[i] = i_ma[i];
+      calx_k_uv[i] = k_uv[i];
+    }
+    else
+    {
+      calx_k_uv[i] = 0;
+    }
   }
+  /* Контрольные точки автонастройки — середины пар fit-точек
+     (для заводской таблицы это 1050 и 1650 мА). Нули здесь сломали бы AT. */
+  calx_i_ma[CAL_NFIT]     = (uint16_t)((i_ma[1] + i_ma[2]) / 2u);
+  calx_i_ma[CAL_NFIT + 1] = (uint16_t)((i_ma[3] + i_ma[4]) / 2u);
   est_r_ohm = (float)r_mohm / 1000.0f;
   calx_use_model();
+  /* Прежний PASS и результат AS к новой модели не относятся. */
+  calx_pass = 0u;
+  calx_save_ok = 0u;
+  calx_state = CALX_OFF;
   mc_model_save_req = 1u;   /* запись во Flash — в главном цикле */
   return 1u;
 }
 
 void mc_model_erase(void)
 {
-  if (mc_inverter_on)   /* только на стоянке */
+  if (mc_inverter_on || mc_duty != 0u || mc_i_ref != 0 ||
+      mc_rpm_meas > 30 || mc_rpm_meas < -30)
   {
     if (mc_model_rej < 255u) mc_model_rej++;
     return;
@@ -3152,6 +3175,8 @@ void mc_model_erase(void)
     HAL_FLASH_Lock();
   }
   calx_save_ok = 0u;
+  calx_pass = 0u;
+  calx_state = CALX_OFF;
 }
 
 static void calx_report(void)
@@ -4432,7 +4457,7 @@ uint32_t mc_stack_used(void)
    разбирать команды прямо в USB-прерывании нельзя: Wi-Fi-задача зовёт ту же
    функцию из главного цикла. ISR копирует пакет, разбор — mc_usb_cmd_poll()
    в главном цикле, по одному в такт. */
-static uint8_t  usb_cmd_buf[96];
+static uint8_t  usb_cmd_buf[128];
 static volatile uint16_t usb_cmd_len = 0u;
 static volatile uint8_t  usb_cmd_pending = 0u;
 
@@ -4447,7 +4472,7 @@ void mc_usb_cmd_put(const uint8_t *buf, uint32_t len)
 
 void mc_usb_cmd_poll(void)
 {
-  uint8_t tmp[96];
+  uint8_t tmp[128];
   uint16_t n;
 
   if (!usb_cmd_pending) return;
