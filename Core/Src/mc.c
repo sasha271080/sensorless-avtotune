@@ -454,22 +454,50 @@ static uint8_t    u_plaus_cnt = 0u;       /* подряд сошлось с ра
 volatile int32_t  mc_temp_x10 = TH_T_AMB_C * 10;
 volatile int32_t  mc_r_mohm   = TH_R0_MOHM;
 volatile int32_t  mc_p_loss   = 0;
+static int32_t    th_pct     = 0;   /* доля до 150 °C, 0..1000 */
+static int32_t    th_hot     = 0;   /* 1, если T > 130 °C */
+static int32_t    th_eta     = 0;   /* оценка времени до 150 °C, с (0 = не греется) */
+static uint32_t   th_last_us = 0;
 
 static void thermal_tick(void)
 {
-  float i  = (float)mc_i_meas / (float)I_CNT_PER_A;      /* А */
-  float ai = (i < 0.0f) ? -i : i;
-  float t_c = (float)mc_temp_x10 / 10.0f;
-  float r  = ((float)TH_R0_MOHM / 1000.0f) *
-             (1.0f + 0.004f * (t_c - (float)TH_T_AMB_C));
-  float p  = ai * ai * r + ai * ((float)TH_BRUSH_MV / 1000.0f);
-  float cool = (t_c - (float)TH_T_AMB_C) / ((float)TH_R_TH_X100 / 100.0f);
-  t_c += (p - cool) * 0.1f / (float)TH_C_TH;
+  uint32_t now = mc_us();
+  float dt = (th_last_us != 0u) ? ((float)(now - th_last_us) / 1000000.0f) : 0.1f;
+  th_last_us = now;
+  if (dt < 0.01f) return;               /* слишком часто — не считаем */
+  if (dt > 0.5f)  dt = 0.5f;            /* пауза (отладка) — не разгоняем модель */
+
+  /* Потери I²R — по ДЕЙСТВУЮЩЕМУ току: при прерывистом токе на малой
+     скважности средний занижает нагрев в разы. Щётки — по среднему. */
+  float i_rms = (float)mc_rms / (float)I_CNT_PER_A;
+  float i_avg = (float)mc_i_meas / (float)I_CNT_PER_A;
+  float ai    = (i_avg < 0.0f) ? -i_avg : i_avg;
+  float t_c   = (float)mc_temp_x10 / 10.0f;
+  float r     = ((float)TH_R0_MOHM / 1000.0f) *
+                (1.0f + ((float)TH_ALPHA_X1000 / 1000.0f) * (t_c - (float)TH_T_AMB_C));
+  float p     = i_rms * i_rms * r + ai * ((float)TH_BRUSH_MV / 1000.0f);
+  float cool  = (t_c - (float)TH_T_AMB_C) / ((float)TH_R_TH_X100 / 100.0f);
+  t_c += (p - cool) * dt / (float)TH_C_TH;
   if (t_c < 0.0f)   t_c = 0.0f;
   if (t_c > 250.0f) t_c = 250.0f;
   mc_temp_x10 = (int32_t)(t_c * 10.0f + 0.5f);
   mc_r_mohm   = (int32_t)(r * 1000.0f);
   mc_p_loss   = (int32_t)(p + 0.5f);
+
+  th_pct = mc_temp_x10 * 1000 / 1500;
+  if (th_pct < 0) th_pct = 0;
+  if (th_pct > 1000) th_pct = 1000;
+  th_hot = (mc_temp_x10 > 1300) ? 1 : 0;
+  {
+    float pnet = p - cool;
+    if (pnet > 0.5f)
+    {
+      th_eta = (int32_t)((float)(1500 - mc_temp_x10) * (float)TH_C_TH / (pnet * 10.0f));
+      if (th_eta < 0) th_eta = 0;
+      if (th_eta > 9999) th_eta = 9999;
+    }
+    else th_eta = 0;
+  }
 }
 
 volatile int32_t  mc_i_ref    = 0;
@@ -3620,7 +3648,7 @@ static void telemetry(void)
       "\"tl\":%u,\"ss\":%lu,\"ru\":%lu,\"rd\":%lu,\"te\":%u,\"me\":%u,\"hw\":%u,\"ad\":%lu,\"vs\":%u,"
       "\"vr\":%lu,\"rlo\":%lu,\"rhi\":%lu,\"prot\":%u,\"json\":%u,\"mv\":%lu,\"uv\":%lu,"
       /* Напряжение с AMC1311: umv — мВ на клеммах, uraw — сырая разность */
-      "\"umv\":%ld,\"uraw\":%ld,\"uok2\":%u,\"th\":%d,\"rr\":%d,\"pl\":%d,"
+      "\"umv\":%ld,\"uraw\":%ld,\"uok2\":%u,\"th\":%d,\"rr\":%d,\"pl\":%d,\"thp\":%d,\"thf\":%d,\"tht\":%d,"
       "\"ol\":%u,\"olduty\":%lu,"
       "\"tq\":%u,\"tcap\":%lu,\"tband\":%lu,\"tdz\":%lu,"
       "\"trate\":%lu,\"timax\":%lu,\"tfloor\":%lu,\"thold\":%lu,"
@@ -3653,6 +3681,7 @@ static void telemetry(void)
       (unsigned long)motor_v, (unsigned long)line_voltage,
       (long)mc_u_dv * 100, (long)mc_u_raw, (unsigned)mc_u_ok,
       (int)mc_temp_x10, (int)mc_r_mohm, (int)mc_p_loss,
+      (int)th_pct, (int)th_hot, (int)th_eta,
       (unsigned)ol_mode, (unsigned long)ol_duty,
       (unsigned)tq_mode, (unsigned long)tq_rpm_cap, (unsigned long)tq_band,
       (unsigned long)tq_dz, (unsigned long)tq_rate, (unsigned long)tq_imax,

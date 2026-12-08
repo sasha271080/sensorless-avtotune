@@ -1,5 +1,5 @@
 /* ==========================================================================
-   ВЕРСИЯ ПАНЕЛИ 2.52     2026-12-08      телеметрия тепла: th, rr, pl
+   ВЕРСИЯ ПАНЕЛИ 2.53     2026-12-08      тепло: thp/thf/tht в CSV и на /cal
 
    1.0  базовая панель: телеметрия, команды, TCP-мост, PG-пинг
    1.1  два графика — обороты и ток, выбор серий, пауза, окно 60 с
@@ -47,6 +47,7 @@
         калибровочные средние uav/iav/wav/st, защиты по энкодеру
         отделены от контура скорости
 
+   2.53 тепло: доля до 150 °C (thp), флаг «горячо» (thf), прогноз времени (tht).
    2.52 в CSV th (0.1 °C), rr (мОм), pl (Вт потерь); на /cal температура обмотки.
    2.51 Serial.setTimeout(5) — readBytes не подвешивает loop() на секунду; gapNow в /api/info.
    2.50 точка доступа на канале 11 (канал 1 забит соседями и Bluetooth).
@@ -69,7 +70,7 @@
    2.34 главная панель восстановлена; AR показывает только свежий отчёт (X-Cal-Age).
    2.33 AP_PASS/STA_SSID вынесены из публичной копии; AR ждёт свежий отчёт.
    2.32 раздел «Автонастройка»: AT/AX/AR/AS из панели, статус и отчёт AR.
-   Открыли файл в Arduino IDE и в шапке видите 2.52 — версия свежая.
+   Открыли файл в Arduino IDE и в шапке видите 2.53 — версия свежая.
    Номер дублируется в панели: строка «диагностика» и /api/info (поле fw).
    ========================================================================== */
 
@@ -123,7 +124,7 @@
  *  НАСТРОЙКИ
  * ========================================================================== */
 
-#define FW_VERSION      "2.52-sens"
+#define FW_VERSION      "2.53-sens"
 
 /* Должно совпадать с WIFI_BAUD в Core/Inc/mc_wifi.h */
 #define LINK_BAUD       230400u
@@ -980,7 +981,7 @@ async function poll(){
         (j.mk!==undefined?j.mk:''), (j.mi!==undefined?j.mi:''), (j.md!==undefined?j.md:''),
         (j.bk!==undefined?j.bk:''), (j.bki!==undefined?j.bki:''), (j.bkd!==undefined?j.bkd:''),
         (j.mcf!==undefined?j.mcf:''),
-        (j.umv!==undefined?(j.umv/1000).toFixed(2):''), (j.uraw!==undefined?j.uraw:''), (j.uok2!==undefined?j.uok2:''), (j.th!==undefined?(j.th/10).toFixed(1):''), (j.rr!==undefined?j.rr:''), (j.pl!==undefined?j.pl:''),
+        (j.umv!==undefined?(j.umv/1000).toFixed(2):''), (j.uraw!==undefined?j.uraw:''), (j.uok2!==undefined?j.uok2:''), (j.th!==undefined?(j.th/10).toFixed(1):''), (j.rr!==undefined?j.rr:''), (j.pl!==undefined?j.pl:''), (j.thp!==undefined?(j.thp/10).toFixed(0):''), (j.thf!==undefined?j.thf:''), (j.tht!==undefined?j.tht:''),
         j.eg, j.eok, j.esp, j.eduty, j.ovr,
         j.fr, j.fd, j.sl, j.ss, j.ru, j.rd, j.uv, j.bt,
         j.cikp, j.ciki,
@@ -1386,7 +1387,7 @@ $('csvBtn').onclick=function(){
   csvOn=false;
   $('csvBtn').textContent='Записать CSV'; $('csvBtn').classList.remove('on');
   var head='t,rpm,rpm_set,cur_a,rms_a,duty_pct,mv,p_w,trip,'+
-           'iref_a,cl_cur_a,limit,bst,pot,on,ul,prot,tq,ol,auto,kpu,kiu,kdu,mk,mi,md,bk,bki,bkd,mcf,umv,uraw,uok2,th,rr,pl,eg,eok,esp,eduty,ovr,'+
+           'iref_a,cl_cur_a,limit,bst,pot,on,ul,prot,tq,ol,auto,kpu,kiu,kdu,mk,mi,md,bk,bki,bkd,mcf,umv,uraw,uok2,th,rr,pl,thp,thf,tht,eg,eok,esp,eduty,ovr,'+
            'fr,fd,sl,ss,ru,rd,uv,bt,cikp,ciki,cl_a,cn_a,tc,tb,tz,tr,tm_a,tf_a,ts,kp,ki,kd,tqp,up,on_sw,tg,rmp,rs,rn,ht,uav,iav_a,wav,west,ksc,sp,st,swant_a,sint,wp_a,ff_a,tfr,uok,ubs,wtx,wdr,cal,cal_target_ma,calpt,calpass,calwhy,kl,cmd\n';
   var blob=new Blob([head+csvRows.join('')],{type:'text/csv;charset=utf-8'});
   var a=document.createElement('a');
@@ -1834,7 +1835,7 @@ pre{white-space:pre-wrap;word-break:break-all;font-size:13px;color:var(--dim);ba
 <h1>АВТОНАСТРОЙКА</h1>
 <div class="big"><span id="cur">—</span> <span class="t">/</span> <span id="tgt">—</span> <span class="t">А</span></div>
 <div class="sub"><span id="st">ВЫКЛ</span> · точка <span id="pt">—</span> · цель <span id="tgtma">—</span> мА · <span id="why"></span> <span id="pass"></span> <span id="sok"></span> · trip <span id="trip">0</span></div>
-<div class="sub">напряжение <b id="umv">—</b> В · uraw <span id="uraw">—</span> · датчик <span id="uok2">—</span> · T <span id="th">—</span> °C</div>
+<div class="sub">напряжение <b id="umv">—</b> В · uraw <span id="uraw">—</span> · датчик <span id="uok2">—</span> · T <span id="th">—</span> °C · до 150 °C <span id="thp">—</span> %</div>
 <div class="row">
 <button data-c="UL1">РАЗБЛОК</button><button data-c="ON" class="pri">ПУСК</button><button data-c="OF" class="red">СТОП</button>
 </div>
@@ -1868,7 +1869,7 @@ $('uz').onclick=async function(){ var ok=await cmd('UZ'); $('msg').textContent=o
 $('us').onclick=async function(){ var v=prompt('Фактическое напряжение на входе по мультиметру, мВ','60300'); if(!v) return; var d=String(v).replace(/\D/g,''); if(!d){ $('msg').textContent='US: нужно число в мВ'; return; } var ok=await cmd('US'+d); $('msg').textContent=ok?('US'+d+' отправлен — сверьте umv'):'US: нет связи'; };
 $('log').onclick=function(){ logOn=!logOn; this.textContent=logOn?'СТОП ЗАПИСИ':'ЗАПИСЬ CSV'; $('msg').textContent=logOn?'запись начата':'запись остановлена'; };
 $('dl').onclick=function(){ var head='t,rpm,cur_a,target_a,cal,pt,pass,why,sok,trip,umv_mv,uraw,uok2\n'; var blob=new Blob([head+rows.join('\n')+'\n'],{type:'text/csv;charset=utf-8'}); var a=document.createElement('a'); a.href=URL.createObjectURL(blob); a.download='cal-'+new Date().toISOString().slice(0,19).replace(/[:T]/g,'-')+'.csv'; a.click(); };
-async function tick(){ try{ var r=await fetch('/api/data',{cache:'no-store'}); var j=await r.json(); if(j && j.rpm!==undefined){ st=j; var I=(j.cur||0)/IC, T=(j.cali||0)/1000; $('cur').textContent=fmt(I,2); $('tgt').textContent=fmt(T,2); $('tgtma').textContent=(j.cali!==undefined?j.cali:'—'); $('set').textContent=fmt(j.rpm_set,0); $('rpm').textContent=fmt(j.rpm,0); $('st').textContent=ST[j.cal]||j.cal; $('pt').textContent=(j.calpt!==undefined?j.calpt:'—'); $('why').textContent=j.calwhy?('why: '+(WHY[j.calwhy]||j.calwhy)):''; $('pass').textContent=j.calpass?'PASS':''; $('sok').textContent=j.sok?'FLASH OK':''; $('trip').textContent=j.trip||0; $('umv').textContent=(j.umv===undefined?'—':(j.umv/1000).toFixed(2)); $('uraw').textContent=(j.uraw===undefined?'—':j.uraw); $('uok2').textContent=(j.uok2===undefined?'—':(j.uok2?'ОК':'НЕТ')); $('th').textContent=(j.th===undefined?'—':(j.th/10).toFixed(1)); if(logOn && rows.length<100000){ rows.push([(Date.now()/1000).toFixed(2), j.rpm, I.toFixed(3), T.toFixed(3), j.cal, j.calpt, j.calpass, j.calwhy, j.sok, j.trip, j.umv, j.uraw, j.uok2].join(',')); } } }catch(e){} setTimeout(tick,200); }
+async function tick(){ try{ var r=await fetch('/api/data',{cache:'no-store'}); var j=await r.json(); if(j && j.rpm!==undefined){ st=j; var I=(j.cur||0)/IC, T=(j.cali||0)/1000; $('cur').textContent=fmt(I,2); $('tgt').textContent=fmt(T,2); $('tgtma').textContent=(j.cali!==undefined?j.cali:'—'); $('set').textContent=fmt(j.rpm_set,0); $('rpm').textContent=fmt(j.rpm,0); $('st').textContent=ST[j.cal]||j.cal; $('pt').textContent=(j.calpt!==undefined?j.calpt:'—'); $('why').textContent=j.calwhy?('why: '+(WHY[j.calwhy]||j.calwhy)):''; $('pass').textContent=j.calpass?'PASS':''; $('sok').textContent=j.sok?'FLASH OK':''; $('trip').textContent=j.trip||0; $('umv').textContent=(j.umv===undefined?'—':(j.umv/1000).toFixed(2)); $('uraw').textContent=(j.uraw===undefined?'—':j.uraw); $('uok2').textContent=(j.uok2===undefined?'—':(j.uok2?'ОК':'НЕТ')); $('th').textContent=(j.th===undefined?'—':(j.th/10).toFixed(1)); $('thp').textContent=(j.thp===undefined?'—':(j.thp/10).toFixed(0)); if(logOn && rows.length<100000){ rows.push([(Date.now()/1000).toFixed(2), j.rpm, I.toFixed(3), T.toFixed(3), j.cal, j.calpt, j.calpass, j.calwhy, j.sok, j.trip, j.umv, j.uraw, j.uok2].join(',')); } } }catch(e){} setTimeout(tick,200); }
 tick();
 </script>
 </body></html>)HTML";
