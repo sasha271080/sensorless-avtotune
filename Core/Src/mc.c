@@ -2919,12 +2919,13 @@ volatile uint8_t mc_cal_abort_req = 0u;
 volatile uint8_t mc_cal_save_req  = 0u;
 volatile uint8_t mc_cal_dump_req  = 0u;
 static volatile uint8_t mc_model_save_req = 0u;  /* ML: записать модель во Flash */
+static uint8_t mc_model_rej = 0u;                /* ML/MX отклонены (видно в отчёте) */
 static volatile uint8_t calx_stop_seen = 0u;  /* выход пропадал между шагами */
 
 static float est_kphi(float i);
 
 #define CAL_LEGACY_MAGIC 0x43414C31u   /* "CAL1": модель без R */
-#define CAL_LEGACY_CRC   52u            /* CAL1: смещение поля crc */
+#define CAL_LEGACY_CRC   52u            /* CAL1 без R: 4+2+2+14+28 = 50, до 52 */
 
 static uint32_t calx_crc_n(const void *ptr, uint32_t len)
 {
@@ -3102,14 +3103,23 @@ static void calx_save(void)
    MX — стереть и вернуть заводскую таблицу. */
 uint8_t mc_model_set(const uint16_t *i_ma, const int32_t *k_uv, uint32_t r_mohm)
 {
-  if (mc_inverter_on) return 0u;    /* модель меняют на стоянке */
-  for (uint32_t i = 0; i < CAL_NFIT; i++)
+  uint8_t bad = (mc_inverter_on != 0u) ? 1u : 0u;   /* меняют на стоянке */
+  for (uint32_t i = 0; i < CAL_NFIT && !bad; i++)
   {
-    if (i_ma[i] < 100u || i_ma[i] > 3000u) return 0u;
-    if (k_uv[i] <= 0 || k_uv[i] > 200000)   return 0u;
-    if (i > 0u && i_ma[i] <= i_ma[i - 1u])  return 0u;
+    if (i_ma[i] < 100u || i_ma[i] > 3000u) bad = 1u;
+    else if (k_uv[i] <= 0 || k_uv[i] > 200000) bad = 1u;
+    else if (i > 0u && i_ma[i] <= i_ma[i - 1u]) bad = 1u;
+    /* kФ последовательного мотора растёт с током: спад к соседней точке
+       допускаем не больше CAL_K_MONO_PCT (шум калибровки), но не разворот. */
+    else if (i > 0u && (int64_t)k_uv[i] * 100 <
+                          (int64_t)k_uv[i - 1u] * (100 - CAL_K_MONO_PCT)) bad = 1u;
   }
-  if (r_mohm < 500u || r_mohm > 200000u) return 0u;
+  if (!bad && (r_mohm < 500u || r_mohm > 200000u)) bad = 1u;
+  if (bad)
+  {
+    if (mc_model_rej < 255u) mc_model_rej++;
+    return 0u;
+  }
 
   for (uint32_t i = 0; i < CAL_NPTS; i++)
   {
@@ -3124,7 +3134,11 @@ uint8_t mc_model_set(const uint16_t *i_ma, const int32_t *k_uv, uint32_t r_mohm)
 
 void mc_model_erase(void)
 {
-  if (mc_inverter_on) return;   /* только на стоянке */
+  if (mc_inverter_on)   /* только на стоянке */
+  {
+    if (mc_model_rej < 255u) mc_model_rej++;
+    return;
+  }
   calx_use_fallback();
   if (flash_ok)
   {
@@ -3148,10 +3162,10 @@ static void calx_report(void)
                     ? (CAL_TMO_MS - (now - calx_t0)) : 0u;
   int n = snprintf(zbuf, sizeof(zbuf),
     "{\"cal\":{\"st\":%u,\"pt\":%u,\"target_ma\":%lu,\"pass\":%u,\"why\":%u,"
-    "\"left_ms\":%lu,\"sok\":%u,\"rov\":%u,\"k\":[",
+    "\"left_ms\":%lu,\"sok\":%u,\"rov\":%u,\"mr\":%u,\"k\":[",
     (unsigned)calx_state, (unsigned)calx_idx, (unsigned long)tgt,
     (unsigned)calx_pass, (unsigned)calx_fail, (unsigned long)left,
-    (unsigned)calx_save_ok, (unsigned)calx_rep_over);
+    (unsigned)calx_save_ok, (unsigned)calx_rep_over, (unsigned)mc_model_rej);
   if (n < 0 || n >= (int)sizeof(zbuf)) { calx_rep_over = 1u; mc_cal_dump_req = 0u; return; }
   for (uint32_t i = 0; i < CAL_NPTS; i++)
   {
