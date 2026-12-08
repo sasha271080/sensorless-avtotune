@@ -447,6 +447,31 @@ static uint8_t    u_ok_cnt    = 0u;       /* гистерезис достове
 static uint8_t    u_cal_zero  = 0u;       /* ноль откалиброван (UZ) */
 static uint8_t    u_cal_gain  = 0u;       /* шкала откалибрована (US) */
 static uint8_t    u_plaus_cnt = 0u;       /* подряд сошлось с расчётом, 0..8 */
+/* --- Тепловая модель обмотки -------------------------------------------
+   Считается раз в 100 мс (в telemetry). Модель первого порядка:
+   C·dT/dt = P_потерь − (T − T_среды)/R_тепл. Потери — I²R(T) плюс щётки.
+   Это оценка для защиты и тренда, а не термометр: точность ±10–20 °C. */
+volatile int32_t  mc_temp_x10 = TH_T_AMB_C * 10;
+volatile int32_t  mc_r_mohm   = TH_R0_MOHM;
+volatile int32_t  mc_p_loss   = 0;
+
+static void thermal_tick(void)
+{
+  float i  = (float)mc_i_meas / (float)I_CNT_PER_A;      /* А */
+  float ai = (i < 0.0f) ? -i : i;
+  float t_c = (float)mc_temp_x10 / 10.0f;
+  float r  = ((float)TH_R0_MOHM / 1000.0f) *
+             (1.0f + 0.004f * (t_c - (float)TH_T_AMB_C));
+  float p  = ai * ai * r + ai * ((float)TH_BRUSH_MV / 1000.0f);
+  float cool = (t_c - (float)TH_T_AMB_C) / ((float)TH_R_TH_X100 / 100.0f);
+  t_c += (p - cool) * 0.1f / (float)TH_C_TH;
+  if (t_c < 0.0f)   t_c = 0.0f;
+  if (t_c > 250.0f) t_c = 250.0f;
+  mc_temp_x10 = (int32_t)(t_c * 10.0f + 0.5f);
+  mc_r_mohm   = (int32_t)(r * 1000.0f);
+  mc_p_loss   = (int32_t)(p + 0.5f);
+}
+
 volatile int32_t  mc_i_ref    = 0;
 volatile uint32_t mc_duty     = 0;
 volatile uint32_t mc_rms      = 0;
@@ -3548,6 +3573,7 @@ static uint32_t telem_fmt_over = 0u;   /* кадр не поместился в 
 static void telemetry(void)
 {
   mc_rms = (uint32_t)sqrtf((float)mc_rms_sq);
+  thermal_tick();   /* раз в 100 мс — тепловая оценка обмотки */
 
   /* Калибровка не должна зависеть от формата кадра и от выгрузок зон/лога:
      окно и автомат считаются всегда, до ветки json_mode. */
@@ -3594,7 +3620,7 @@ static void telemetry(void)
       "\"tl\":%u,\"ss\":%lu,\"ru\":%lu,\"rd\":%lu,\"te\":%u,\"me\":%u,\"hw\":%u,\"ad\":%lu,\"vs\":%u,"
       "\"vr\":%lu,\"rlo\":%lu,\"rhi\":%lu,\"prot\":%u,\"json\":%u,\"mv\":%lu,\"uv\":%lu,"
       /* Напряжение с AMC1311: umv — мВ на клеммах, uraw — сырая разность */
-      "\"umv\":%ld,\"uraw\":%ld,\"uok2\":%u,"
+      "\"umv\":%ld,\"uraw\":%ld,\"uok2\":%u,\"th\":%d,\"rr\":%d,\"pl\":%d,"
       "\"ol\":%u,\"olduty\":%lu,"
       "\"tq\":%u,\"tcap\":%lu,\"tband\":%lu,\"tdz\":%lu,"
       "\"trate\":%lu,\"timax\":%lu,\"tfloor\":%lu,\"thold\":%lu,"
@@ -3626,6 +3652,7 @@ static void telemetry(void)
       (unsigned)current_prot_mode, (unsigned)json_mode,
       (unsigned long)motor_v, (unsigned long)line_voltage,
       (long)mc_u_dv * 100, (long)mc_u_raw, (unsigned)mc_u_ok,
+      (int)mc_temp_x10, (int)mc_r_mohm, (int)mc_p_loss,
       (unsigned)ol_mode, (unsigned long)ol_duty,
       (unsigned)tq_mode, (unsigned long)tq_rpm_cap, (unsigned long)tq_band,
       (unsigned long)tq_dz, (unsigned long)tq_rate, (unsigned long)tq_imax,
