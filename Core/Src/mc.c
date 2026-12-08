@@ -2969,6 +2969,39 @@ static void calx_use_model(void)
   calx_model_ok = 1u;
 }
 
+/* --- Откат неудачной автонастройки -------------------------------------
+   AT очищает таблицу kФ и заполняет её по точкам. Если прогон прерван
+   (авария, таймаут, AX), в RAM остались нули — SP1 считать не может.
+   Поэтому перед стартом запоминаем модель, а при FAIL возвращаем её. */
+static uint16_t calx_bak_i[CAL_NPTS];
+static int32_t  calx_bak_k[CAL_NPTS];
+static float    calx_bak_r = 6.0f;
+static uint8_t  calx_bak_ok = 0u;
+
+static void calx_model_backup(void)
+{
+  for (uint32_t i = 0; i < CAL_NPTS; i++)
+  {
+    calx_bak_i[i] = calx_i_ma[i];
+    calx_bak_k[i] = calx_k_uv[i];
+  }
+  calx_bak_r = est_r_ohm;
+  calx_bak_ok = 1u;
+}
+
+static void calx_model_restore(void)
+{
+  if (!calx_bak_ok) return;
+  for (uint32_t i = 0; i < CAL_NPTS; i++)
+  {
+    calx_i_ma[i] = calx_bak_i[i];
+    calx_k_uv[i] = calx_bak_k[i];
+  }
+  est_r_ohm = calx_bak_r;
+  calx_use_model();
+  calx_bak_ok = 0u;
+}
+
 /* Кандидатная таблица для контрольных точек: считается по fit, но в контур
    НЕ подставляется, пока holdout не пройден. Иначе провалившаяся модель
    работала бы до перезагрузки. */
@@ -3244,6 +3277,7 @@ static void calx_step(void)
     {
       calx_state = CALX_OFF;
       calx_clear();
+      calx_model_restore();      /* AX до PASS: вернуть прежнюю модель */
     }
     calx_stop_seen = 0u;
     calx_trip_seen = 0u;
@@ -3271,6 +3305,7 @@ static void calx_step(void)
       }
       else
       {
+        calx_model_backup();
         calx_clear();
         calx_state = CALX_CHECK;
         calx_t0 = HAL_GetTick();
@@ -3497,7 +3532,7 @@ static void calx_step(void)
                          calx_hmax[0]   <= CAL_ERR_MAX_PM &&
                          calx_hmax[1]   <= CAL_ERR_MAX_PM) ? 1u : 0u;
             if (!calx_pass) calx_fail = 5u;
-            if (calx_pass) calx_use_model();
+            if (calx_pass) { calx_use_model(); calx_bak_ok = 0u; }
             calx_state = calx_pass ? CALX_DONE : CALX_FAIL;
           }
         }
@@ -3508,6 +3543,10 @@ static void calx_step(void)
     default:
       break;
   }
+
+  /* Неудачный прогон не должен оставлять в RAM нулевую таблицу kФ. */
+  if (calx_bak_ok && (calx_state == CALX_FAIL || calx_state == CALX_OFF))
+    calx_model_restore();
 }
 
 uint8_t mc_cal_busy(void)
