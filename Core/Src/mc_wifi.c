@@ -146,6 +146,20 @@ void HAL_UART_TxCpltCallback(UART_HandleTypeDef *huart)
   if (huart->Instance == USART3) tx_busy = 0;
 }
 
+/* Ошибка UART (ORE/FE/NE/PE, сбой DMA). Без этого tx_busy остаётся 1,
+   и телеметрия по Wi-Fi умирает до перезагрузки: каждый кадр — «занято». */
+void HAL_UART_ErrorCallback(UART_HandleTypeDef *huart)
+{
+  if (huart->Instance == USART3)
+  {
+    tx_busy = 0;
+    HAL_UART_DMAStop(&huart3);
+    HAL_UART_Receive_DMA(&huart3, rx_ring, WIFI_RX_RING);
+    rx_tail = 0;
+    cmd_len = 0;
+  }
+}
+
 /* ==========================================================================
  *  ПРИЁМ
  *

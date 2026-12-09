@@ -2143,16 +2143,18 @@ static void process_block(const volatile uint16_t *buf)
          неотличим от нуля. */
       if (alive)
       {
-        if (plausible) { if (u_plaus_cnt < 8u) u_plaus_cnt++; }
+        if (plausible) { if (u_plaus_cnt < 16u) u_plaus_cnt++; }
         else           { u_plaus_cnt = 0u; }
       }
       else
       {
         u_plaus_cnt = 0u;
       }
+      /* Доверие: калибровка улучшает точность, но не является условием.
+         Без UZ/US требуем вдвое больше подтверждений по правдоподобию. */
+      uint8_t need = (u_cal_zero && u_cal_gain) ? 8u : 16u;
       uint8_t trusted = (in_range && plausible && alive &&
-                         u_cal_zero && u_cal_gain &&
-                         u_plaus_cnt >= 8u) ? 1u : 0u;
+                         u_plaus_cnt >= need) ? 1u : 0u;
       if (trusted) { if (u_ok_cnt < 2u) u_ok_cnt++; }
       else         { if (u_ok_cnt > 0u) u_ok_cnt--; }
       u_valid = (u_ok_cnt >= 2u) ? 1u : 0u;
@@ -2854,6 +2856,10 @@ static void cal_accum(uint32_t u, uint32_t i, int32_t w)
 #define CAL_NPTS        (CAL_NFIT + CAL_NHOLD)
 #define CAL_WINS        3u
 #define CAL_I_TOL_MA    100
+#define CAL_I_TOL_MIN_MA 40       /* нижняя граница нормированного допуска, мА */
+#define CAL_I_TOL_PCT   10        /* допуск в % от точки */
+#define CAL_AT_STEP_RPM 15        /* шаг автоподбора оборотов за окно, об/мин */
+#define CAL_AT_RPM_MIN  400       /* ниже не спускаемся: мала ЭДС, модель негодна */
 #define CAL_ERR_MAX_PM  100
 #define CAL_TMO_MS      60000u     /* таймаут точки: оператор не успел */
 #define CAL_K_MIN_UV    3000       /* правдоподобные пределы k, мкВ/(об/мин) */
@@ -2901,6 +2907,8 @@ static uint8_t  calx_dump_try = 0u;
 static uint8_t  calx_rep_over = 0u;     /* сколько отчётов не влезло */
 static uint32_t calx_last_seq = 0u;    /* последнее обработанное окно cal_accum */
 static uint32_t calx_t0 = 0u;          /* начало текущей точки, мс */
+static uint8_t  calx_at_sw  = 0u;      /* прежний rpm_virt_sw до AT */
+static uint32_t calx_at_rpm = 0u;      /* прежний rpm_virt до AT */
 static uint8_t  calx_hwins = 0u;       /* принятых окон контрольной точки */
 static uint32_t calx_hsum = 0u;        /* сумма ошибок контрольной, промилле */
 static uint8_t  calx_hmax[CAL_NHOLD];  /* максимум ошибки контрольной, промилле */
@@ -2957,6 +2965,38 @@ static void calx_clear(void)
   for (uint32_t i = 0; i < CAL_NHOLD; i++) calx_hmax[i] = 0u;
   for (uint32_t i = 0; i < CAL_NPTS; i++) calx_k_uv[i] = 0;
   for (uint32_t i = 0; i < CAL_NHOLD; i++) calx_err_pm[i] = 0u;
+}
+
+/* Нормированный допуск тока: ±10 % точки, но не меньше 40 мА.
+   Абсолютные ±100 мА на точке 400 мА — это ±25 %, шум выбивает окно. */
+static int32_t calx_tol_ma(int32_t tgt)
+{
+  int32_t t = (tgt * CAL_I_TOL_PCT) / 100;
+  if (t < CAL_I_TOL_MIN_MA) t = CAL_I_TOL_MIN_MA;
+  return t;
+}
+
+/* Сдвиг виртуального задатчика оборотов на dw (об/мин).
+   AT ведёт вал сама: ниже ток — ниже обороты (растёт противо-ЭДС наоборот).
+   Только при живом выходе и без аварии. */
+static void calx_nudge_rpm(int32_t dw)
+{
+  if (!mc_inverter_on || mc_trip != TRIP_NONE) return;
+  int32_t w = rpm_virt_sw
+      ? (int32_t)rpm_virt
+      : (int32_t)(rpm_lo + ((mc_pot_raw * (rpm_hi - rpm_lo)) / (ADC_FULL - 80)));
+  w += dw;
+  if (w < CAL_AT_RPM_MIN)  w = CAL_AT_RPM_MIN;
+  if (w < (int32_t)rpm_lo) w = (int32_t)rpm_lo;
+  if (w > (int32_t)rpm_hi) w = (int32_t)rpm_hi;
+  rpm_virt    = (uint32_t)w;
+  rpm_virt_sw = 1u;
+}
+
+static void calx_rpm_restore(void)
+{
+  rpm_virt_sw = calx_at_sw;
+  rpm_virt    = calx_at_rpm;
 }
 
 static void calx_use_model(void)
@@ -3278,6 +3318,7 @@ static void calx_step(void)
       calx_state = CALX_OFF;
       calx_clear();
       calx_model_restore();      /* AX до PASS: вернуть прежнюю модель */
+      calx_rpm_restore();        /* и прежний задатчик оборотов */
     }
     calx_stop_seen = 0u;
     calx_trip_seen = 0u;
@@ -3306,6 +3347,8 @@ static void calx_step(void)
       else
       {
         calx_model_backup();
+        calx_at_sw  = rpm_virt_sw;      /* AT возьмёт обороты на себя */
+        calx_at_rpm = rpm_virt;
         calx_clear();
         calx_state = CALX_CHECK;
         calx_t0 = HAL_GetTick();
@@ -3414,13 +3457,24 @@ static void calx_step(void)
           if (cal_drift) { calx_wins = 0u; calx_se = 0.0f; calx_sw = 0.0f; }
           break;
         }
-        if (i_ma < tgt - CAL_I_TOL_MA || i_ma > tgt + CAL_I_TOL_MA ||
-            e_v <= 0.0f || w < 500.0f)
+        if (e_v <= 0.0f || w < 500.0f)
         {
           calx_wins = 0u;
           calx_se = 0.0f;
           calx_sw = 0.0f;
           break;
+        }
+        /* Ток вне нормированного окна: AT сама подстраивает обороты. */
+        {
+          int32_t tol = calx_tol_ma(tgt);
+          if (i_ma < tgt - tol || i_ma > tgt + tol)
+          {
+            calx_wins = 0u;
+            calx_se = 0.0f;
+            calx_sw = 0.0f;
+            calx_nudge_rpm((i_ma < tgt) ? -CAL_AT_STEP_RPM : +CAL_AT_STEP_RPM);
+            break;
+          }
         }
         /* Скорость между окнами серии не должна уползать: оператор мог
            тронуть ручку. Дрейф больше 30 об/мин — начинаем серию заново. */
@@ -3489,7 +3543,7 @@ static void calx_step(void)
           }
           break;
         }
-        if (i_ma < tgt - CAL_I_TOL_MA || i_ma > tgt + CAL_I_TOL_MA ||
+        if (i_ma < tgt - calx_tol_ma(tgt) || i_ma > tgt + calx_tol_ma(tgt) ||
             e_v <= 0.0f || k < 1e-5f || w < 500.0f)
         {
           calx_hwins = 0u;
@@ -3533,6 +3587,7 @@ static void calx_step(void)
                          calx_hmax[1]   <= CAL_ERR_MAX_PM) ? 1u : 0u;
             if (!calx_pass) calx_fail = 5u;
             if (calx_pass) { calx_use_model(); calx_bak_ok = 0u; }
+            calx_rpm_restore();
             calx_state = calx_pass ? CALX_DONE : CALX_FAIL;
           }
         }
@@ -3546,7 +3601,10 @@ static void calx_step(void)
 
   /* Неудачный прогон не должен оставлять в RAM нулевую таблицу kФ. */
   if (calx_bak_ok && (calx_state == CALX_FAIL || calx_state == CALX_OFF))
+  {
     calx_model_restore();
+    calx_rpm_restore();
+  }
 }
 
 uint8_t mc_cal_busy(void)
