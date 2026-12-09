@@ -1258,7 +1258,14 @@ static void gains_update(int32_t rpm)
 /* Перелёт оборотов над заданием, при котором уставка тока сбрасывается
    в ноль: иначе при сбросе нагрузки контур не успевает снять напряжение,
    и мотор «газует» по инерции до тысяч об/мин. */
+/* Множитель «скважность -> напряжение клемм» ×1000. 141 — это √2 (шина
+   с большой ёмкостью, 325 В), но по логам датчик сходится со средним
+   выпрямлением 0.9·230 = 207 В: umv ≈ duty·207, а расчёт по 141 завышал
+   вдвое меньше. Ставим 90 и калибруем по AMC1311 при необходимости. */
+#define UV_FACTOR_X1000 90
 #define RPM_OVER_OK 150
+#define RPM_OVER_HYST 100      /* выход из перелёта: set + 50 (гистерезис) */
+#define I_REF_DOWN_MUL 2       /* множитель ускоренного спада уставки */
 
 /* Ошибка контура скорости ПОСЛЕ мёртвой зоны. Вынесено отдельно, чтобы сброс
    памяти контура (смена источника SP) инициализировал историю D этой же
@@ -1802,7 +1809,7 @@ static void mc_sl_start_step(void)
   /* --- Достоверность оценки модели: ток достаточен, противо-ЭДС заметна,
      обороты выше порога, скачок оценки правдоподобен. --- */
   i = (mc_i_meas < 0) ? -mc_i_meas : mc_i_meas;
-  u = (uint32_t)(((uint64_t)mc_duty * line_voltage * 141ULL) / 1000ULL / 100ULL);
+  u = (uint32_t)(((uint64_t)mc_duty * line_voltage * UV_FACTOR_X1000) / 1000ULL / 100ULL);
   e = (int32_t)u - (int32_t)(((float)i * est_r_ohm) / (float)I_CNT_PER_A);
 
   drpm = mc_rpm_est - mc_sl_prev_rpm;
@@ -2121,10 +2128,10 @@ static void process_block(const volatile uint16_t *buf)
        Гистерезис 2 кадра, чтобы не дребезжало на границе. */
     uint8_t in_range = (du > -900 && du < 2600) ? 1u : 0u;
     uint8_t plausible = 1u;
-    if (mc_duty > 50u)                 /* скважность больше 5 % */
+    if (mc_duty > 20u)                 /* скважность больше 2 %: на малом ходу тоже проверяем */
     {
-      int32_t u_calc_dv = (int32_t)(((uint64_t)mc_duty * line_voltage * 141ULL) / 1000ULL / 10ULL);
-      int32_t lim = u_calc_dv / 3 + 50;               /* 33 % + 5 В */
+      int32_t u_calc_dv = (int32_t)(((uint64_t)mc_duty * line_voltage * UV_FACTOR_X1000) / 1000ULL / 10ULL);
+      int32_t lim = u_calc_dv / 2 + 30;               /* 50 % + 3 В: разброс из-за прерывистого тока */
       if (mc_u_dv < u_calc_dv - lim) plausible = 0u;
       if (mc_u_dv > u_calc_dv + lim) plausible = 0u;
     }
@@ -2136,7 +2143,7 @@ static void process_block(const volatile uint16_t *buf)
        5 %: датчик, снятый на стоянке или на малом ходу, не должен остаться
        доверенным. Перепроверка после пуска — до 16 блоков (~4.4 мс) без UZ/US,
        8 блоков (~2 мс) при откалиброванных нуле и шкале. */
-    if (!mc_inverter_on || mc_duty <= 50u)
+    if (!mc_inverter_on || mc_duty <= 20u)
     {
       u_plaus_cnt = 0u;
       u_ok_cnt    = 0u;
@@ -2298,7 +2305,7 @@ static void speed_and_limits(uint32_t dt_us)
       static int32_t u_src_dv = 0;
       static uint8_t u_src_init = 0u;
       int32_t u_target = u_valid ? mc_u_dv
-        : (int32_t)(((uint64_t)mc_duty * line_voltage * 141ULL) / 1000ULL / 10ULL);
+        : (int32_t)(((uint64_t)mc_duty * line_voltage * UV_FACTOR_X1000) / 1000ULL / 10ULL);
       if (!u_src_init) { u_src_dv = u_target; u_src_init = 1u; }
       else             { u_src_dv += (u_target - u_src_dv) / 8; }
       int32_t ue = u_src_dv;
@@ -2638,7 +2645,7 @@ static void speed_and_limits(uint32_t dt_us)
     int32_t iv = (mc_i_meas < 0) ? -mc_i_meas : mc_i_meas;
     int32_t ir = (mc_i_ref  < 0) ? -mc_i_ref  : mc_i_ref;
 
-    tr->u     = (int16_t)(((uint64_t)mc_duty * line_voltage * 141ULL) / 1000ULL / 100ULL);
+    tr->u     = (int16_t)(((uint64_t)mc_duty * line_voltage * UV_FACTOR_X1000) / 1000ULL / 100ULL);
     tr->i     = (int16_t)(iv / (I_CNT_PER_A / 100));    /* 0.01 А */
     tr->w_est = (int16_t)mc_rpm_est;
     tr->w_enc = (int16_t)mc_rpm_enc;
@@ -2785,7 +2792,7 @@ static void zones_dump(void)
    В кадр уходят средние и признак st: 1 — за окно U, I и обороты почти
    не менялись, точка пригодна для подгонки; 0 — переходный процесс.
    Считаются свои суммы, счётчики и min/max — на контур не влияет. */
-#define CAL_WIN_MS 1000u   /* окно стабильности по времени, не по числу кадров */
+#define CAL_WIN_MS 2000u   /* окно стабильности: 2 с, ток успевает усредниться */
 static uint32_t cal_su, cal_si, cal_sw;
 static uint32_t cal_u_lo, cal_u_hi, cal_i_lo, cal_i_hi, cal_w_lo, cal_w_hi;
 static uint16_t cal_n;
@@ -2864,8 +2871,8 @@ static void cal_accum(uint32_t u, uint32_t i, int32_t w)
 #define CAL_NPTS        (CAL_NFIT + CAL_NHOLD)
 #define CAL_WINS        3u
 #define CAL_I_TOL_MA    100
-#define CAL_I_TOL_MIN_MA 40       /* нижняя граница нормированного допуска, мА */
-#define CAL_I_TOL_PCT   10        /* допуск в % от точки */
+#define CAL_I_TOL_MIN_MA 60       /* нижняя граница нормированного допуска, мА */
+#define CAL_I_TOL_PCT   20        /* допуск в % от точки (биение тока на малом моторе) */
 #define CAL_AT_STEP_RPM 15        /* шаг автоподбора оборотов за окно, об/мин */
 #define CAL_AT_STEP_MAX 45        /* предел пропорционального шага, об/мин */
 #define CAL_AT_STICK    2u        /* сколько окон держим направление до реверса */
@@ -3896,7 +3903,7 @@ static void telemetry(void)
   /* Калибровка не должна зависеть от формата кадра и от выгрузок зон/лога:
      окно и автомат считаются всегда, до ветки json_mode. */
   {
-    uint32_t cal_mv = (uint32_t)(((uint64_t)mc_duty * line_voltage * 141ULL) / 1000ULL / 10ULL);   /* десятые доли вольта */
+    uint32_t cal_mv = (uint32_t)(((uint64_t)mc_duty * line_voltage * UV_FACTOR_X1000) / 1000ULL / 10ULL);   /* десятые доли вольта */
     int32_t  cal_iv = (mc_i_meas < 0) ? -mc_i_meas : mc_i_meas;
     cal_accum(cal_mv, (uint32_t)cal_iv, mc_rpm_meas);
     calx_step();
@@ -3910,7 +3917,7 @@ static void telemetry(void)
     /* ИСПРАВЛЕН РАСЧЁТ НАПРЯЖЕНИЯ. Было: duty*UV*141/PWM_ARR/100 — но duty
        хранится в ПРОМИЛЛЕ, а делили на ARR=2400. При 90 % выходило ~121 В
        вместо ~292 В. Правильный делитель — 1000. */
-    uint32_t motor_v = (uint32_t)(((uint64_t)mc_duty * line_voltage * 141ULL) / 1000ULL / 100ULL);
+    uint32_t motor_v = (uint32_t)(((uint64_t)mc_duty * line_voltage * UV_FACTOR_X1000) / 1000ULL / 100ULL);
 
     /* Стек: проход по килобайту в каждом кадре не нужен — пересчитываем
        не чаще раза в секунду, между кадрами отдаём запомненное. */
@@ -4474,14 +4481,20 @@ void mc_task(void)
         if (mc_i_ref < fl) mc_i_ref = fl;
       }
 
-      /* Перелёт: сброс нагрузки раскрутил вал выше задания. Не обнуляем
-         уставку мгновенно — от этого обрывается момент и мотор проваливается
-         до нуля. Тянем её вниз ускоренным шагом slew: напряжение снимается
-         быстро, но плавно. */
-      if (spd_act && mc_inverter_on &&
-          mc_rpm_meas > mc_rpm_set + RPM_OVER_OK)
+      /* Перелёт: сброс нагрузки раскрутил вал выше задания. Уставку тянем
+         вниз ускоренным шагом (I_REF_DOWN_MUL * slew за блок), но не
+         мгновенно: обрыв момента даёт провал и новый цикл. Порог с
+         гистерезисом — у самой границы иначе дребезжит. */
+      static uint8_t over_latch = 0u;
+      if (!mc_inverter_on) over_latch = 0u;
+      else if (spd_act)
       {
-        i_ref_slew -= (int32_t)I_REF_SLEW_MAX * 2;
+        if (mc_rpm_meas > mc_rpm_set + RPM_OVER_OK)   over_latch = 1u;
+        if (mc_rpm_meas < mc_rpm_set + RPM_OVER_HYST) over_latch = 0u;
+      }
+      if (over_latch)
+      {
+        i_ref_slew -= (int32_t)I_REF_SLEW_MAX * I_REF_DOWN_MUL;
         if (i_ref_slew < 0) i_ref_slew = 0;
         mc_i_ref = i_ref_slew;
       }
