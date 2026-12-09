@@ -1252,6 +1252,9 @@ static void gains_update(int32_t rpm)
    Фильтрованная оценка шумит на единицы об/мин, поэтому 25 хватает и на
    верхах; на низах поведение прежнее (там зона и была 25). */
 #define MC_SP_DZ_RPM 25
+/* Гистерезис тока удержания: floor включаем только при заметном недоборе
+   оборотов, иначе при колебаниях уставки он дёргается каждый блок. */
+#define MC_HOLD_HYST 30
 
 /* Ошибка контура скорости ПОСЛЕ мёртвой зоны. Вынесено отдельно, чтобы сброс
    памяти контура (смена источника SP) инициализировал историю D этой же
@@ -2127,7 +2130,8 @@ static void process_block(const volatile uint16_t *buf)
     mc_u_ok = (in_range && alive) ? 1u : 0u;
     /* Доверие не переживает ни останов инвертора, ни спад скважности ниже
        5 %: датчик, снятый на стоянке или на малом ходу, не должен остаться
-       доверенным. Перепроверка после пуска — 8 блоков, около 2 мс. */
+       доверенным. Перепроверка после пуска — до 16 блоков (~4.4 мс) без UZ/US,
+       8 блоков (~2 мс) при откалиброванных нуле и шкале. */
     if (!mc_inverter_on || mc_duty <= 50u)
     {
       u_plaus_cnt = 0u;
@@ -2859,6 +2863,9 @@ static void cal_accum(uint32_t u, uint32_t i, int32_t w)
 #define CAL_I_TOL_MIN_MA 40       /* нижняя граница нормированного допуска, мА */
 #define CAL_I_TOL_PCT   10        /* допуск в % от точки */
 #define CAL_AT_STEP_RPM 15        /* шаг автоподбора оборотов за окно, об/мин */
+#define CAL_AT_STEP_MAX 45        /* предел пропорционального шага, об/мин */
+#define CAL_AT_STICK    2u        /* сколько окон держим направление до реверса */
+#define CAL_AT_STALL_WINS 5u      /* окон «упор в низ + ток ниже точки» -> отказ */
 #define CAL_AT_RPM_MIN  400       /* ниже не спускаемся: мала ЭДС, модель негодна */
 #define CAL_ERR_MAX_PM  100
 #define CAL_TMO_MS      60000u     /* таймаут точки: оператор не успел */
@@ -2909,6 +2916,9 @@ static uint32_t calx_last_seq = 0u;    /* последнее обработан�
 static uint32_t calx_t0 = 0u;          /* начало текущей точки, мс */
 static uint8_t  calx_at_sw  = 0u;      /* прежний rpm_virt_sw до AT */
 static uint32_t calx_at_rpm = 0u;      /* прежний rpm_virt до AT */
+static int8_t   calx_at_dir   = 0;     /* -1/0/+1 — залипшее направление nudge */
+static uint8_t  calx_at_stick = 0u;    /* окон в текущем направлении */
+static uint8_t  calx_at_lowwin = 0u;   /* окон подряд «внизу и мало тока» */
 static uint8_t  calx_hwins = 0u;       /* принятых окон контрольной точки */
 static uint32_t calx_hsum = 0u;        /* сумма ошибок контрольной, промилле */
 static uint8_t  calx_hmax[CAL_NHOLD];  /* максимум ошибки контрольной, промилле */
@@ -2962,6 +2972,9 @@ static void calx_clear(void)
   calx_hsum = 0u;
   calx_fail = 0u;
   calx_save_ok = 0u;
+  calx_at_dir    = 0;
+  calx_at_stick  = 0u;
+  calx_at_lowwin = 0u;
   for (uint32_t i = 0; i < CAL_NHOLD; i++) calx_hmax[i] = 0u;
   for (uint32_t i = 0; i < CAL_NPTS; i++) calx_k_uv[i] = 0;
   for (uint32_t i = 0; i < CAL_NHOLD; i++) calx_err_pm[i] = 0u;
@@ -3464,15 +3477,35 @@ static void calx_step(void)
           calx_sw = 0.0f;
           break;
         }
-        /* Ток вне нормированного окна: AT сама подстраивает обороты. */
+        /* Ток вне нормированного окна: AT сама подстраивает обороты.
+           Шаг пропорционален отклонению (дальше — крупнее, не более
+           CAL_AT_STEP_MAX). Направление подтверждаем CAL_AT_STICK окон
+           подряд: пока знак отклонения скачет у границы допуска,
+           задатчик стоит (иначе — «охота» и таймаут). */
         {
           int32_t tol = calx_tol_ma(tgt);
           if (i_ma < tgt - tol || i_ma > tgt + tol)
           {
+            int8_t  dir = (i_ma < tgt) ? -1 : +1;   /* мало тока — ниже обороты */
+            int32_t dev = (i_ma < tgt) ? (tgt - tol - i_ma) : (i_ma - tgt - tol);
+            int32_t step = dev / 8;                  /* грубая пропорция */
+            if (step < CAL_AT_STEP_RPM) step = CAL_AT_STEP_RPM;
+            if (step > CAL_AT_STEP_MAX) step = CAL_AT_STEP_MAX;
+            /* Упор в нижнюю границу, а ток всё ниже точки — точка
+               недостижима на этих оборотах: не ждём 60 с таймаута. */
+            if (dir < 0 && mc_rpm_set <= (int32_t)CAL_AT_RPM_MIN)
+            {
+              if (++calx_at_lowwin >= CAL_AT_STALL_WINS)
+              { calx_fail = 11u; calx_state = CALX_FAIL; break; }
+            }
+            else calx_at_lowwin = 0u;
+            if (dir != calx_at_dir) { calx_at_dir = dir; calx_at_stick = 1u; }
+            else if (calx_at_stick < 255u) calx_at_stick++;
+            if (calx_at_stick >= CAL_AT_STICK)
+              calx_nudge_rpm((int32_t)dir * step);
             calx_wins = 0u;
             calx_se = 0.0f;
             calx_sw = 0.0f;
-            calx_nudge_rpm((i_ma < tgt) ? -CAL_AT_STEP_RPM : +CAL_AT_STEP_RPM);
             break;
           }
         }
@@ -3773,9 +3806,14 @@ static int32_t est_rpm(int32_t u, int32_t i_cnt)
   kal_w += kk * ((e / k) - kal_w);
   kal_p *= (1.0f - kk);
   if (kal_w < 0.0f) kal_w = 0.0f;
+  if (kal_w > (float)(2 * RPM_MAX)) kal_w = (float)(2 * RPM_MAX);
   int32_t w = (int32_t)kal_w;
 #else
-  int32_t w = (int32_t)(e / k);
+  /* Клип оценки: при малом kФ деление e/k даёт нефизичный заброс. */
+  float wf = e / k;
+  if (wf < 0.0f) wf = 0.0f;
+  if (wf > (float)(2 * RPM_MAX)) wf = (float)(2 * RPM_MAX);
+  int32_t w = (int32_t)wf;
 #endif
 
   /* --- подстройка по энкодеру ------------------------------------------
@@ -4423,11 +4461,12 @@ void mc_task(void)
          Не даём уставке закрыться полностью, пока вал вращается: небольшой
          ток удержания (10 % предела) рвёт предельный цикл «вкл-выкл». */
       /* Удержание нужно только при недоборе оборотов: на перелёте (сброс
-         нагрузки) оно подпитывает вал и разгоняет его до тысяч об/мин. */
+         нагрузки) оно подпитывает вал и разгоняет его до тысяч об/мин.
+         Гистерезис MC_HOLD_HYST убирает дребезг floor у самой уставки. */
       if (spd_act && mc_inverter_on && mc_rpm_meas > 200 &&
-          mc_rpm_meas < mc_rpm_set)
+          mc_rpm_meas < mc_rpm_set - MC_HOLD_HYST)
       {
-        int32_t fl = (int32_t)current_limit / 10;
+        int32_t fl = i_max / 10;      /* от действующего предела (режим 2) */
         if (mc_i_ref < fl) mc_i_ref = fl;
       }
 
