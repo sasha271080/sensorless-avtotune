@@ -1,5 +1,5 @@
 /* ==========================================================================
-   ВЕРСИЯ ПАНЕЛИ 2.55     2026-12-08      модель: строгий ML, контрольные точки, подтверждение
+   ВЕРСИЯ ПАНЕЛИ 2.56     2026-12-09      пределы ПИД скорости 10000 (KP/KI/KD и зоны P/I/D)
 
    1.0  базовая панель: телеметрия, команды, TCP-мост, PG-пинг
    1.1  два графика — обороты и ток, выбор серий, пауза, окно 60 с
@@ -47,6 +47,9 @@
         калибровочные средние uav/iav/wav/st, защиты по энкодеру
         отделены от контура скорости
 
+   2.56 пределы KP/KI/KD и зон P/I/D — 0..10000 (было 5000): на 370 Вт
+        P упирался в потолок и не отрабатывал просадку. Контур тока (CP/CI)
+        и форсаж (BT) остались 0..5000.
    2.55 строгий разбор ML (11 полей по ≤7 цифр), контрольные точки AT — середины пар, ML только при снятом выходе; буферы 128.`r`n   2.54 модель SP1 переносима: MD — скачать (поле mdl в отчёте), ML<i,k,...,R>
         — записать (точки тока, kФ, R), MX — стереть; /cal хранит модели
         браузера под именем (370 Вт и мясорубка) без перезаписи настроек.
@@ -73,7 +76,7 @@
    2.34 главная панель восстановлена; AR показывает только свежий отчёт (X-Cal-Age).
    2.33 AP_PASS/STA_SSID вынесены из публичной копии; AR ждёт свежий отчёт.
    2.32 раздел «Автонастройка»: AT/AX/AR/AS из панели, статус и отчёт AR.
-   Открыли файл в Arduino IDE и в шапке видите 2.55 — версия свежая.
+   Открыли файл в Arduino IDE и в шапке видите 2.56 — версия свежая.
    Номер дублируется в панели: строка «диагностика» и /api/info (поле fw).
    ========================================================================== */
 
@@ -127,7 +130,7 @@
  *  НАСТРОЙКИ
  * ========================================================================== */
 
-#define FW_VERSION      "2.55-sens"
+#define FW_VERSION      "2.56-sens"
 
 /* Должно совпадать с WIFI_BAUD в Core/Inc/mc_wifi.h */
 #define LINK_BAUD       230400u
@@ -639,9 +642,9 @@ ul.legend b{color:#c9d4e2;min-width:24px;font-weight:600;flex:0 0 auto}
     <div class="card">
       <h2>ПИД скорости</h2>
       <div class="form">
-        <label class="f">Kp<input type="number" id="kp" min="0" max="5000" step="1"></label>
-        <label class="f">Ki<input type="number" id="ki" min="0" max="5000" step="1"></label>
-        <label class="f">Kd<input type="number" id="kd" min="0" max="5000" step="1"></label>
+        <label class="f">Kp<input type="number" id="kp" min="0" max="10000" step="1"></label>
+        <label class="f">Ki<input type="number" id="ki" min="0" max="10000" step="1"></label>
+        <label class="f">Kd<input type="number" id="kd" min="0" max="10000" step="1"></label>
       </div>
       <div class="btns" style="margin-top:8px">
         <button class="pri" id="pidGo">Применить</button>
@@ -650,9 +653,9 @@ ul.legend b{color:#c9d4e2;min-width:24px;font-weight:600;flex:0 0 auto}
       </div>
       <div class="row"><span>действующие</span><b id="pidEff">—</b></div>
       <ul class="legend">
-        <li><b>Kp</b> — 0..5000; больше — жёстче держит обороты, но даёт раскачку.</li>
-        <li><b>Ki</b> — 0..5000; больше — быстрее убирает остаточную ошибку, но медлит и перерегулирует.</li>
-        <li><b>Kd</b> — 0..5000; больше — гасит выбросы, усиливает шум энкодера.</li>
+        <li><b>Kp</b> — 0..10000; больше — жёстче держит обороты, но даёт раскачку.</li>
+        <li><b>Ki</b> — 0..10000; больше — быстрее убирает остаточную ошибку, но медлит и перерегулирует.</li>
+        <li><b>Kd</b> — 0..10000; больше — гасит выбросы, усиливает шум энкодера.</li>
         <li><b>Авто</b> — коэффициенты берутся из таблицы зон, ручные не действуют.</li>
       </ul>
     </div>
@@ -744,7 +747,7 @@ ul.legend b{color:#c9d4e2;min-width:24px;font-weight:600;flex:0 0 auto}
         <thead><tr><th>#</th><th>об/мин</th><th>Kp</th><th>Ki</th><th>Kd</th></tr></thead>
         <tbody></tbody>
       </table>
-      <p class="hint">Адаптивные коэффициенты по зонам оборотов. Kp, Ki, Kd — 0..5000; об/мин узла — 50..12000, значения выстраиваются по возрастанию. ZD приходит отдельной строкой и телеметрию не сбивает.</p>
+      <p class="hint">Адаптивные коэффициенты по зонам оборотов. Kp, Ki, Kd — 0..10000; об/мин узла — 50..12000, значения выстраиваются по возрастанию. ZD приходит отдельной строкой и телеметрию не сбивает.</p>
     </div>
 
         <div class="card wide">
@@ -1262,9 +1265,9 @@ $('rangeGo').onclick=function(){
 $('pidGo').onclick=function(){
   var kp=+$('kp').value, ki=+$('ki').value, kd=+$('kd').value;
   if(isNaN(kp)||isNaN(ki)||isNaN(kd)) return;
-  cmd('KP'+Math.max(0,Math.min(5000,Math.round(kp))));
-  cmd('KI'+Math.max(0,Math.min(5000,Math.round(ki))));
-  cmd('KD'+Math.max(0,Math.min(5000,Math.round(kd))));
+  cmd('KP'+Math.max(0,Math.min(10000,Math.round(kp))));
+  cmd('KI'+Math.max(0,Math.min(10000,Math.round(ki))));
+  cmd('KD'+Math.max(0,Math.min(10000,Math.round(kd))));
 };
 $('olOn').onclick=function(){ cmd('OL1'); };
 $('olOff').onclick=function(){ cmd('OL0'); };
@@ -1295,9 +1298,9 @@ var ZROWS=6;
     var tr=document.createElement('tr');
     tr.innerHTML='<td>'+(n+1)+'</td>'+
       '<td><input type="number" id="z'+n+'r" min="30" max="12000" step="10"></td>'+
-      '<td><input type="number" id="z'+n+'p" min="0" max="5000" step="1"></td>'+
-      '<td><input type="number" id="z'+n+'i" min="0" max="5000" step="1"></td>'+
-      '<td><input type="number" id="z'+n+'d" min="0" max="5000" step="1"></td>';
+      '<td><input type="number" id="z'+n+'p" min="0" max="10000" step="1"></td>'+
+      '<td><input type="number" id="z'+n+'i" min="0" max="10000" step="1"></td>'+
+      '<td><input type="number" id="z'+n+'d" min="0" max="10000" step="1"></td>';
     tb.appendChild(tr);
   }
 })();

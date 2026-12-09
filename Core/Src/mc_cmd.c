@@ -397,9 +397,9 @@ void mc_cmd_parse(const uint8_t *buf, uint32_t len)
 
     switch (buf[2])
     {
-      case 'P': if (v >= 0 && v <= 5000) zone_kp[n] = v; break;
-      case 'I': if (v >= 0 && v <= 5000) zone_ki[n] = v; break;
-      case 'D': if (v >= 0 && v <= 5000) zone_kd[n] = v; break;
+case 'P': if (v >= 0 && v <= MC_PID_MAX) zone_kp[n] = v; break;
+      case 'I': if (v >= 0 && v <= MC_PID_MAX) zone_ki[n] = v; break;
+      case 'D': if (v >= 0 && v <= MC_PID_MAX) zone_kd[n] = v; break;
       case 'R':
         if (v >= 50 && v <= RPM_MAX * 2) { zone_rpm[n] = v; mc_zones_fix(); }
         break;
@@ -425,7 +425,7 @@ void mc_cmd_parse(const uint8_t *buf, uint32_t len)
   if (buf[0] == 'K' && len >= 3 && parse_u32(buf, len, 2, &v))
   {
     if (mc_cal_busy()) return;
-    if (v < 0 || v > 5000) return;
+    if (v < 0 || v > MC_PID_MAX) return;
     if      (buf[1] == 'P') kp_user = v;
     else if (buf[1] == 'I') ki_user = v;
     else if (buf[1] == 'D') kd_user = v;

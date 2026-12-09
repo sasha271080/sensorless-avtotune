@@ -879,9 +879,9 @@ static void cfg_load(void)
 
   /* Каждое поле проверяется диапазоном: повреждённая ячейка не сможет
      задать невозможный порог тока или нулевой коэффициент */
-  if (c->kp   >= 0 && c->kp   <= 5000) kp_user = c->kp;
-  if (c->ki   >= 0 && c->ki   <= 5000) ki_user = c->ki;
-  if (c->kd   >= 0 && c->kd   <= 5000) kd_user = c->kd;
+  if (c->kp   >= 0 && c->kp   <= MC_PID_MAX) kp_user = c->kp;
+  if (c->ki   >= 0 && c->ki   <= MC_PID_MAX) ki_user = c->ki;
+  if (c->kd   >= 0 && c->kd   <= MC_PID_MAX) kd_user = c->kd;
   if (c->cikp >  0 && c->cikp <= 5000) ci_kp  = c->cikp;
   if (c->ciki >= 0 && c->ciki <= 5000) ci_ki  = c->ciki;
   if (c->prot_mode <= 3) current_prot_mode = c->prot_mode;
@@ -902,9 +902,9 @@ static void cfg_load(void)
   for (int i = 0; i < ZONES_N; i++)
   {
     if (c->z_rpm[i] >= 50 && c->z_rpm[i] <= RPM_MAX * 2) zone_rpm[i] = c->z_rpm[i];
-    if (c->z_kp[i]  >= 0  && c->z_kp[i]  <= 5000)        zone_kp[i]  = c->z_kp[i];
-    if (c->z_ki[i]  >= 0  && c->z_ki[i]  <= 5000)        zone_ki[i]  = c->z_ki[i];
-    if (c->z_kd[i]  >= 0  && c->z_kd[i]  <= 5000)        zone_kd[i]  = c->z_kd[i];
+    if (c->z_kp[i]  >= 0  && c->z_kp[i]  <= MC_PID_MAX)        zone_kp[i]  = c->z_kp[i];
+    if (c->z_ki[i]  >= 0  && c->z_ki[i]  <= MC_PID_MAX)        zone_ki[i]  = c->z_ki[i];
+    if (c->z_kd[i]  >= 0  && c->z_kd[i]  <= MC_PID_MAX)        zone_kd[i]  = c->z_kd[i];
   }
   mc_zones_fix();
 
