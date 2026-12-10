@@ -44,6 +44,8 @@ volatile uint16_t mc_adc_buf[ADC_BUF_LEN];
 
 static volatile uint8_t  half_ready = 0;
 static volatile uint8_t  full_ready = 0;
+static volatile uint16_t adc_seq = 0;       /* сколько полубуферов выдал DMA */
+static uint16_t          adc_seq_seen = 0;  /* сколько обработал главный цикл */
 static volatile uint32_t adc_overrun = 0;   /* не успели обработать */
 
 /* ==========================================================================
@@ -2064,8 +2066,8 @@ void mc_u_span(int32_t millivolts)
   }
 }
 
-void mc_adc_half(void) { if (half_ready || full_ready) adc_overrun++; half_ready = 1; }
-void mc_adc_full(void) { if (half_ready || full_ready) adc_overrun++; full_ready = 1; }
+void mc_adc_half(void) { adc_seq++; if (half_ready || full_ready) adc_overrun++; half_ready = 1; }
+void mc_adc_full(void) { adc_seq++; if (half_ready || full_ready) adc_overrun++; full_ready = 1; }
 
 static void process_block(const volatile uint16_t *buf)
 {
@@ -4221,6 +4223,20 @@ void mc_task(void)
      подряд в цикле, пока буфер снова не освободится. */
   while (half_ready || full_ready)
   {
+    uint16_t seq = adc_seq;
+    /* Если с прошлой обработки DMA выдал больше одного полубуфера, буфер
+       уже перезаписан: pending-половина невалидна. Отбрасываем и
+       ресинхронизируемся, чтобы не читать половину, в которую пишет DMA. */
+    if ((uint16_t)(seq - adc_seq_seen) > 1u)
+    {
+      adc_seq_seen = seq;
+      half_ready = 0;
+      full_ready = 0;
+      adc_overrun++;
+      break;
+    }
+    adc_seq_seen = seq;
+
     if (!mc_inverter_on) calx_stop_seen = 1u;   /* выход пропадал между шагами */
     const volatile uint16_t *blk;
     if (half_ready)      { half_ready = 0; blk = &mc_adc_buf[0]; }
