@@ -1310,6 +1310,7 @@ static void gains_update(int32_t rpm)
    в ноль: иначе при сбросе нагрузки контур не успевает снять напряжение,
    и мотор «газует» по инерции до тысяч об/мин. */
 #define RPM_OVER_OK 150
+#define RPM_OVER_HYST 100   /* выход из перелёта ниже set+100 (гистерезис 50) */
 
 /* Ошибка контура скорости ПОСЛЕ мёртвой зоны. Вынесено отдельно, чтобы сброс
    памяти контура (смена источника SP) инициализировал историю D этой же
@@ -2471,31 +2472,26 @@ static void speed_and_limits(uint32_t dt_us)
       if (mc_rpm_est < 0) mc_rpm_est = 0;
     }
   }
-  /* --- Защита от ложного равновесия --------------------------------------
-     Модель самосогласована: при смещённом U она устойчиво держит неверную
-     скорость. Сверяем СЫРУЮ оценку модели (est_z_rpm) с независимым
-     источником: энкодер (стенд) или доверенный датчик (UO0). Расхождение
-     >25 % дольше ~0.5 с при токе >0.12 А — оценка модели ненадёжна:
-     подтягиваем west к эталону и держим, пока сама модель не сойдётся
-     с ним (иначе оценщик возвращает смещённое значение за ~50 мс). */
+  /* --- Q3: кросс-проверка модели. Эталон — энкодер всегда, когда жив
+     (с 100 об/мин); коррекция мягкая, не заморозка; флаг model_bad
+     виден в телеметрии. ------------------------------------------------ */
   {
     static uint16_t eq_bad = 0u;
-    static uint8_t  eq_on  = 0u;
-    static int32_t  eq_ref = 0;
+    static uint8_t  model_bad = 0u;
     int32_t ref = 0;
-    if (mc_rpm_enc > 150 || mc_rpm_enc < -150)
+    if (mc_rpm_enc > 100 || mc_rpm_enc < -100)
       ref = mc_rpm_enc;
     else if (u_valid && mc_duty > UV_DUTY_PLAUS && mc_i_meas > 200)
     {
       float ia = (float)mc_i_meas / (float)I_CNT_PER_A;
       float kf = est_kphi(ia);
       if (kf > 1e-4f)
-        ref = (int32_t)(((float)(mc_u_dv / 10) - est_r_ohm * ia) / kf);
+        ref = (int32_t)(((float)(mc_u_dv / 10) - r_eff_ohm() * ia) / kf);
     }
-    if (!mc_inverter_on || ref <= 150)
+    if (!mc_inverter_on || ref <= 100)
     {
       eq_bad = 0u;
-      eq_on  = 0u;
+      model_bad = 0u;
     }
     else
     {
@@ -2503,42 +2499,36 @@ static void speed_and_limits(uint32_t dt_us)
       if (d < 0) d = -d;
       if ((int32_t)d * 100 > ref * 25 && mc_i_ref > 100)
       { if (eq_bad < 60000u) eq_bad += 4u; }
-      else eq_bad = 0u;
-
-      if (eq_bad > 500u) { eq_on = 1u; eq_ref = ref; eq_bad = 0u; }
-      if (eq_on)
-      {
-        mc_rpm_est = eq_ref;
-        int32_t d2 = est_z_rpm - eq_ref;
-        if (d2 < 0) d2 = -d2;
-        if ((int32_t)d2 * 100 <= eq_ref * 25) eq_on = 0u;  /* модель сошлась */
-      }
+      else if (eq_bad > 0u) eq_bad--;          /* плавный сброс, не в 0 */
+      model_bad = (eq_bad > 500u) ? 1u : 0u;
+      if (model_bad) mc_rpm_est += (ref - mc_rpm_est) / 4;
     }
-    eq_override = eq_on;
+    eq_override = model_bad;
   }
-  /* --- Источник скорости --------------------------------------------------
-     spd_src: 0 — энкодер, 1 — модель, 2 — авто (модель, если энкодер молчит,
-     а ток приличный). В модели скорость обновляется 10 раз в секунду,
-     поэтому при её нуле держим последнее значение: иначе ПИД разгонится
-     на пустом месте, пока ток ещё не набрался. */
+  /* --- Источник скорости: единый выбор с гистерезисом -------------------
+     SP1 ниже 500 при живом энкодере — энкодер (модель там слепа);
+     SP2 — 500/450; модель неправдоподобна при живом энкодере — энкодер. */
   static int32_t rpm_enc_fx = 0;
+  static uint8_t src_prev = 0u;
+  static uint8_t src2     = 0u;
   int32_t rpm = rpm_enc;
   uint8_t src = 0u;
-  if (spd_src == 1u)
-    src = 1u;
-  else if (spd_src == 2u && rpm_enc == 0 && mc_i_meas > 400)
-    src = 1u;
-  if (src)
   {
-    rpm = mc_rpm_est;
-    /* Модель безмолвствует (напряжение близко к нулю, ток мал) — нельзя
-       держать последнее значение: регулятор увидит «обороты выше задания»,
-       уведёт скважность в ноль, а с ней исчезнет и напряжение, по которому
-       модель считает. Получается самоблокировка (видно в записи 28.11:
-       duty=0, rpm замер). Пока энкодер жив — берём его, он всегда даёт
-       правду; если датчика нет, отдаём ноль, чтобы контур сам раскрутил. */
-    if (rpm == 0) rpm = (rpm_enc != 0) ? rpm_enc : 0;
+    int32_t ea = (rpm_enc < 0) ? -rpm_enc : rpm_enc;
+    if (spd_src == 1u)
+      src = (ea > 0 && ea < 500) ? 0u : 1u;
+    else if (spd_src == 2u)
+    {
+      if      (ea > 500)              src2 = 1u;
+      else if (ea != 0 && ea < 450)   src2 = 0u;
+      if (ea == 0 && mc_i_meas > 400) src2 = 1u;
+      src = src2;
+    }
+    if (src == 1u && ea > 150 && mc_rpm_est < (ea * 7) / 10) src = 0u;
   }
+  if (src != src_prev) mc_speed_ref_reset();
+  src_prev = src;
+  rpm = src ? mc_rpm_est : rpm_enc;
   spd_act = src;
   /* На низких оборотах данные и так редкие — дополнительное сглаживание
      только добавляет запаздывание. Ниже 500 об/мин фильтруем слабее. */
@@ -4728,9 +4718,16 @@ void mc_task(void)
       /* Перелёт: сброс нагрузки раскрутил вал выше задания. Не обнуляем
          уставку мгновенно — от этого обрывается момент и мотор проваливается
          до нуля. Тянем её вниз ускоренным шагом slew: напряжение снимается
-         быстро, но плавно. */
-      if (spd_act && mc_inverter_on &&
-          mc_rpm_meas > mc_rpm_set + RPM_OVER_OK)
+         быстро, но плавно. Гистерезис входа/выхода убирает пилу
+         «сбросил-разогнал». */
+      static uint8_t over_latch = 0u;
+      if (!mc_inverter_on) over_latch = 0u;
+      else if (spd_act)
+      {
+        if (mc_rpm_meas > mc_rpm_set + RPM_OVER_OK)   over_latch = 1u;
+        if (mc_rpm_meas < mc_rpm_set + RPM_OVER_HYST) over_latch = 0u;
+      }
+      if (spd_act && mc_inverter_on && over_latch)
       {
         i_ref_slew -= (int32_t)I_REF_SLEW_MAX * 2;
         if (i_ref_slew < 0) i_ref_slew = 0;
