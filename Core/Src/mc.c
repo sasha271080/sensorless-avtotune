@@ -2183,9 +2183,12 @@ static void process_block(const volatile uint16_t *buf)
       if (mc_duty > UV_DUTY_PLAUS)     /* окно осмысленно с 1.5 % */
       {
         int32_t u_calc_dv = (int32_t)(((uint64_t)mc_duty * line_voltage * 141ULL) / 1000ULL / 10ULL);
-        int32_t lim = u_calc_dv / 2 + 30;               /* 50 % + 3 В */
-        if (mc_u_dv < u_calc_dv - lim) plaus_ok = 0u;
-        if (mc_u_dv > u_calc_dv + lim) plaus_ok = 0u;
+        /* Асимметричное окно: расчёт на малой скважности занижен (мёртвое
+           время, падение на ключе/диоде), поэтому вверх пускаем до
+           1.5·calc + 6 В, вниз — не ниже половины расчётного. */
+        int32_t lo = u_calc_dv / 2;
+        int32_t hi = u_calc_dv + u_calc_dv / 2 + 60;
+        if (mc_u_dv < lo || mc_u_dv > hi) plaus_ok = 0u;
       }
       else if (u_valid == 0u &&
                mc_rpm_enc < 100 && mc_rpm_enc > -100 &&
@@ -2343,30 +2346,44 @@ static void speed_and_limits(uint32_t dt_us)
       int32_t u_target = u_valid ? mc_u_dv
         : (int32_t)(((uint64_t)mc_duty * line_voltage * 141ULL) / 1000ULL / 10ULL);
       if (!u_src_init) { u_src_dv = u_target; u_src_init = 1u; }
-      else             { u_src_dv += (u_target - u_src_dv) / 8; }
+      else             { u_src_dv += (u_target - u_src_dv) / 4; }
       int32_t ue = u_src_dv;
       int32_t ie = (mc_i_meas < 0) ? -mc_i_meas : mc_i_meas;
       est_dt_s = (float)dt_us / 1000000.0f;
       /* Модель применима только в моторинге: U = I·R + kФ·ω. На выбеге
          (duty=0) напряжение — это ЭДС, а ток свободный/тормозной, знак
          другой; считать оттуда west нельзя. */
-      uint8_t motoring = (mc_inverter_on && mc_duty > UV_DUTY_MIN &&
+      uint8_t motoring = (mc_inverter_on && mc_duty > UV_DUTY_PLAUS &&
                           mc_i_ref > 0 && mc_i_meas > 0) ? 1u : 0u;
       if (motoring)
       {
         int32_t ne = est_rpm((int32_t)ue, ie);
-        int32_t d = ne - mc_rpm_est;
-        if (d > 120) d = 120;
-        if (d < -120) d = -120;
-        mc_rpm_est += d;
+        static uint32_t blind_us = 0;
+        if (ne > 0)                          /* наблюдаемая оценка есть */
+        {
+          blind_us = 0u;
+          int32_t d = ne - mc_rpm_est;
+          if (d > 60) d = 60;
+          if (d < -60) d = -60;
+          mc_rpm_est += d;
+        }
+        else
+        {
+          /* Слепая зона (ЭДС < I·R). Держим последнюю оценку ~0.5 с, потом
+             гасим tau≈2 с — иначе west обнуляется, хотя мотор крутится. */
+          blind_us += dt_us;
+          if (blind_us > 500000u)
+            mc_rpm_est -= (int32_t)((float)mc_rpm_est * est_dt_s / 2.0f);
+        }
       }
       else
       {
-        /* Выбег/торможение: держим последнюю оценку и медленно гасим
-           (tau ≈ 2 с), не пересчитывая из неверного уравнения. */
-        mc_rpm_est -= (int32_t)((float)mc_rpm_est * est_dt_s / 2.0f);
-        if (mc_rpm_est < 0) mc_rpm_est = 0;
+        /* Выбег/торможение: при живом энкодере берём его, иначе держим
+           последнюю оценку и медленно гасим. */
+        if (mc_rpm_enc != 0) mc_rpm_est = mc_rpm_enc;
+        else mc_rpm_est -= (int32_t)((float)mc_rpm_est * est_dt_s / 2.0f);
       }
+      if (mc_rpm_est < 0) mc_rpm_est = 0;
     }
   }
   /* --- Источник скорости --------------------------------------------------
