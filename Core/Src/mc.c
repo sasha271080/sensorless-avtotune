@@ -446,16 +446,25 @@ static int32_t    u_raw_ffx   = 0;        /* фильтр разности в Q8
 static int32_t    u_gain_uv   = 135000;   /* 0.135 В/отсчёт по номиналам делителя */
 static int32_t    u_off_cnt   = 0;
 static uint8_t    u_valid     = 0u;
-static uint8_t    u_ok_cnt    = 0u;       /* гистерезис достоверности, 0..2 */
 static uint8_t    u_cal_zero  = 0u;       /* ноль откалиброван (UZ) */
 static uint8_t    u_cal_gain  = 0u;       /* шкала откалибрована (US) */
+/* Дренажный счётчик доверия датчику (leaky bucket). Одиночные сбои не рвут
+   доверие, реальная потеря снимается за ~50 мс. Пороги в блоках (273 мкс):
+   вход 64 блока ≈ 17 мс, выход 384 блока ≈ 105 мс, снятие при полной
+   потере (−2/блок) ≈ 52 мс, мёртвый канал (−16/блок) ≈ 6.5 мс. */
+static uint16_t   u_credit    = 0u;       /* 0..1024, «кредит» доверия датчику */
+#define U_CR_FULL      1024u
+#define U_CR_IN        512u        /* порог ВХОДА доверия */
+#define U_CR_OUT       128u        /* порог ВЫХОДА (гистерезис) */
+#define U_CR_UP          8u
+#define U_CR_DOWN        2u
+#define U_CR_KILL       16u
 /* Минимальная скважность, с которой датчику напряжения можно верить.
    Было 5 % (50 промилле): на 300–900 об/мин скважность 2.6–4.8 %, и датчик
    отключался ровно там, где нужен для модели. 1 % оставляет защиту от
    плавающего входа на стоянке, но пускает датчик на малый ход. */
 #define UV_DUTY_MIN     10u
 #define UV_DUTY_PLAUS   15u      /* 1.5 %: с этой скважности окно правдоподобия осмысленно */
-static uint8_t    u_plaus_cnt = 0u;       /* подряд сошлось с расчётом, 0..8 */
 /* --- Тепловая модель обмотки -------------------------------------------
    Считается раз в 100 мс (в telemetry). Модель первого порядка:
    C·dT/dt = P_потерь − (T − T_среды)/R_тепл. Потери — I²R(T) плюс щётки.
@@ -602,6 +611,28 @@ volatile uint32_t ss_step = 25;   /* было 6: подъём за 2 с вмес
 volatile uint32_t ramp_step_up = 10;
 volatile uint32_t ramp_step_down = 30;
 volatile uint32_t line_voltage = 230;
+
+/* --- Расчётное напряжение клемм для модели (UO1) -------------------------
+   duty·bus недостаточно: шина проседает под током (~14 В/А: 211→190 при
+   1.5 А), ключ и диод уменьшают среднее на Vsw·d + Vd·(1−d).
+   line_voltage задаётся UV (150 → 211 В через √2), поэтому база берётся
+   из неё, а не жёстко 2110. Возвращает дВ (0.1 В). */
+#define BUS_SAG_DV_PER_A 140
+#define V_SW_MV          300
+#define V_DIODE_MV       700
+static int32_t calc_u_dv(uint32_t duty_pm, int32_t i_cnt)
+{
+  int32_t ia  = (i_cnt < 0) ? -i_cnt : i_cnt;
+  int32_t sag = (int32_t)(((int64_t)BUS_SAG_DV_PER_A * ia) / I_CNT_PER_A);
+  int32_t bus = (int32_t)(((int64_t)line_voltage * 141ULL) / 10ULL) - sag;
+  if (bus < 1700) bus = 1700;
+  if (duty_pm > 1000u) duty_pm = 1000u;
+  int32_t u = (int32_t)(((int64_t)duty_pm * bus) / 1000u);
+  u -= (int32_t)(((int64_t)V_SW_MV * duty_pm) / 1000u / 10u);
+  u -= (int32_t)(((int64_t)V_DIODE_MV * (1000u - duty_pm)) / 1000u / 10u);
+  if (u < 0) u = 0;
+  return u;
+}
 volatile uint8_t  mc_cfg_save_req = 0;
 volatile uint8_t  mc_cfg_reset_req = 0;   /* CF — стереть конфиг и перезагрузиться */
 volatile uint32_t last_cmd_ms = 0;        /* признак живой связи с ПК */
@@ -2165,6 +2196,11 @@ static void process_block(const volatile uint16_t *buf)
     if (u_spread_now >= 2) alive_hold = 128u;
     else if (alive_hold)   alive_hold--;
     uint8_t alive = (alive_hold > 0u) ? 1u : 0u;
+    /* EMA расчётного напряжения для окна правдоподобия. Объявлена здесь,
+       чтобы сбрасываться при выключении инвертора (ниже), а не копить
+       устаревшее значение через паузу. */
+    static int32_t u_calc_f_dv = 0;
+    static uint8_t u_calc_init = 0u;
 
     /* SP0: если энкодер жив, измеренное напряжение должно следовать за
        kФ·rpm + I·R. Ловит залипший вход на средних/высоких оборотах;
@@ -2172,11 +2208,13 @@ static void process_block(const volatile uint16_t *buf)
     if (mc_rpm_enc > 400 || mc_rpm_enc < -400)
     {
       float ai = (float)((mc_i_meas < 0) ? -mc_i_meas : mc_i_meas) / (float)I_CNT_PER_A;
-      float u_exp = est_kphi(ai) * (float)mc_rpm_enc +
-                    ai * ((float)mc_r_mohm / 1000.0f);
-      float u_mea = (float)mc_u_dv / 10.0f;
-      float tol = ((u_exp < 0.0f) ? -u_exp : u_exp) * 0.5f + 0.5f;
-      if (u_mea - u_exp > tol || u_exp - u_mea > tol) in_range = 0u;
+      if (ai > 0.3f)                     /* ниже — проверка недостоверна */
+      {
+        float u_exp = est_kphi(ai) * (float)mc_rpm_enc + ai * est_r_ohm;
+        float u_mea = (float)mc_u_dv / 10.0f;
+        float tol = ((u_exp < 0.0f) ? -u_exp : u_exp) * 0.5f + 0.5f;
+        if (u_mea - u_exp > tol || u_exp - u_mea > tol) in_range = 0u;
+      }
     }
 
     /* На выбеге (duty=0) сигнал постоянный, размах АЦП < 3 — это не мёртвый
@@ -2197,21 +2235,20 @@ static void process_block(const volatile uint16_t *buf)
        от нуля. */
     if (!mc_inverter_on)
     {
-      u_plaus_cnt = 0u;
-      u_ok_cnt    = 0u;
       u_valid     = 0u;
+      u_credit    = 0u;
+      alive_hold  = 0u;
+      u_calc_init = 0u;
     }
     else
     {
       uint8_t plaus_ok = 1u;
       if (mc_duty > UV_DUTY_PLAUS)     /* окно осмысленно с 1.5 % */
       {
-        int32_t u_calc_dv = (int32_t)(((uint64_t)mc_duty * line_voltage * 141ULL) / 1000ULL / 10ULL);
+        int32_t u_calc_dv = calc_u_dv(mc_duty, mc_i_meas);
         /* Сравниваем с EMA расчётного, а не с мгновенным: при пульсирующем
            токе mv скачет 3…30 В, и окно по мгновенному отсекает живой
            датчик. tau ≈ 16 блоков × 273 мкс ≈ 4.4 мс. */
-        static int32_t u_calc_f_dv = 0;
-        static uint8_t u_calc_init = 0u;
         if (!u_calc_init) { u_calc_f_dv = u_calc_dv; u_calc_init = 1u; }
         else              { u_calc_f_dv += (u_calc_dv - u_calc_f_dv) / 16; }
         int32_t lo = u_calc_f_dv / 2;
@@ -2225,22 +2262,20 @@ static void process_block(const volatile uint16_t *buf)
         plaus_ok = 0u;   /* на малой скважности доверие не набираем */
       }
 
-      if (live_ok && in_range)
+      /* Дренажный счётчик: одиночные сбои не рвут доверие, реальная потеря
+         снимается за ~50 мс. Мёртвый/вне диапазона — быстрее (~6.5 мс). */
+      if (in_range && live_ok)
       {
-        if (plaus_ok) { if (u_plaus_cnt < 16u) u_plaus_cnt++; }
-        else          { u_plaus_cnt = 0u; }
+        if (plaus_ok) { if (u_credit < U_CR_FULL) u_credit += U_CR_UP; }
+        else          { u_credit = (u_credit > U_CR_DOWN) ? (u_credit - U_CR_DOWN) : 0u; }
       }
-      else u_plaus_cnt = 0u;
-
-      /* Доверие: калибровка улучшает точность, но не является условием.
-         Без UZ/US требуем вдвое больше подтверждений по правдоподобию. */
-      uint8_t need = (u_cal_zero && u_cal_gain) ? 8u : 16u;
-      uint8_t trusted = (in_range && live_ok && plaus_ok &&
-                         u_plaus_cnt >= need) ? 1u : 0u;
-      if (trusted) { if (u_ok_cnt < 2u) u_ok_cnt++; }
-      else         { if (u_ok_cnt > 0u) u_ok_cnt--; }
-      u_valid = (u_ok_cnt >= 2u) ? 1u : 0u;
-      /* UO1: датчик остаётся диагностикой, модель считает по duty·bus и
+      else
+      {
+        u_credit = (u_credit > U_CR_KILL) ? (u_credit - U_CR_KILL) : 0u;
+      }
+      if      (u_credit >= U_CR_IN)  u_valid = 1u;   /* вход */
+      else if (u_credit <  U_CR_OUT) u_valid = 0u;   /* выход, гистерезис */
+      /* UO1: датчик остаётся диагностикой, модель считает по расчёту и
          заводской kФ. uval при этом честно 0 — видно, что источник расчёт. */
       if (mc_u_force_calc) u_valid = 0u;
     }
@@ -2375,7 +2410,7 @@ static void speed_and_limits(uint32_t dt_us)
       static int32_t u_src_dv = 0;
       static uint8_t u_src_init = 0u;
       int32_t u_target = u_valid ? mc_u_dv
-        : (int32_t)(((uint64_t)mc_duty * line_voltage * 141ULL) / 1000ULL / 10ULL);
+        : calc_u_dv(mc_duty, mc_i_meas);
       if (!u_src_init) { u_src_dv = u_target; u_src_init = 1u; }
       else             { u_src_dv += (u_target - u_src_dv) / 4; }
       int32_t ue = u_src_dv;
@@ -2404,15 +2439,33 @@ static void speed_and_limits(uint32_t dt_us)
              гасим tau≈2 с — иначе west обнуляется, хотя мотор крутится. */
           blind_us += dt_us;
           if (blind_us > 500000u)
-            mc_rpm_est -= (int32_t)((float)mc_rpm_est * est_dt_s / 2.0f);
+          {
+            int32_t dec = (int32_t)((float)mc_rpm_est * est_dt_s / 2.0f);
+            if (dec < 1) dec = 1;          /* иначе залипает на 1–2 об/мин */
+            mc_rpm_est = (mc_rpm_est > dec) ? (mc_rpm_est - dec) : 0;
+          }
         }
       }
       else
       {
         /* Выбег/торможение: при живом энкодере берём его, иначе держим
-           последнюю оценку и медленно гасим. */
-        if (mc_rpm_enc != 0) mc_rpm_est = mc_rpm_enc;
-        else mc_rpm_est -= (int32_t)((float)mc_rpm_est * est_dt_s / 2.0f);
+           последнюю оценку и медленно гасим. Одиночный импульс не считаем
+           «живым»: нужно хотя бы два периода в кольце, иначе west прыгает. */
+        uint32_t ecnt;
+        __disable_irq();
+        ecnt = enc_ring_cnt;
+        __enable_irq();
+        int32_t w   = mc_rpm_est;
+        int32_t lim = w / 4 + 100;      /* выбег плавный: скачок — это импульс */
+        if (rpm_enc != 0 && ecnt >= 2u &&
+            rpm_enc - w <= lim && w - rpm_enc <= lim)
+          mc_rpm_est = rpm_enc;
+        else
+        {
+          int32_t dec = (int32_t)((float)mc_rpm_est * est_dt_s / 2.0f);
+          if (dec < 1) dec = 1;
+          mc_rpm_est = (mc_rpm_est > dec) ? (mc_rpm_est - dec) : 0;
+        }
       }
       if (mc_rpm_est < 0) mc_rpm_est = 0;
     }
@@ -4033,7 +4086,7 @@ static void telemetry(void)
     }
     else
     {
-      cal_mv = (uint32_t)(((uint64_t)mc_duty * line_voltage * 141ULL) / 1000ULL / 10ULL);
+      cal_mv = (uint32_t)calc_u_dv(mc_duty, mc_i_meas);
     }
     int32_t  cal_iv = (mc_i_meas < 0) ? -mc_i_meas : mc_i_meas;
     if (cal_ok) cal_accum(cal_mv, (uint32_t)cal_iv, mc_rpm_meas);
