@@ -1,5 +1,5 @@
 /* ==========================================================================
-   ВЕРСИЯ ПАНЕЛИ 2.57     2026-12-10      датчик напряжения: доверие без привязки к 5%, поле uval
+   ВЕРСИЯ ПАНЕЛИ 2.58     2026-12-10      индикатор температуры обмотки на главной и полной панели
 
    1.0  базовая панель: телеметрия, команды, TCP-мост, PG-пинг
    1.1  два графика — обороты и ток, выбор серий, пауза, окно 60 с
@@ -47,6 +47,8 @@
         калибровочные средние uav/iav/wav/st, защиты по энкодеру
         отделены от контура скорости
 
+   2.58 на главной и полной панели — индикатор температуры обмотки (оценка
+        тепловой модели): °C, полоса до 150 °C, R обмотки и потери.
    2.57 доверие датчику напряжения: сброс только по выключению инвертора,
         набор — с 3 % скважности или на ходу; в телеметрию добавлено uval.
    2.56 пределы KP/KI/KD и зон P/I/D — 0..10000 (было 5000): на 370 Вт
@@ -78,7 +80,7 @@
    2.34 главная панель восстановлена; AR показывает только свежий отчёт (X-Cal-Age).
    2.33 AP_PASS/STA_SSID вынесены из публичной копии; AR ждёт свежий отчёт.
    2.32 раздел «Автонастройка»: AT/AX/AR/AS из панели, статус и отчёт AR.
-   Открыли файл в Arduino IDE и в шапке видите 2.57 — версия свежая.
+   Открыли файл в Arduino IDE и в шапке видите 2.58 — версия свежая.
    Номер дублируется в панели: строка «диагностика» и /api/info (поле fw).
    ========================================================================== */
 
@@ -132,7 +134,7 @@
  *  НАСТРОЙКИ
  * ========================================================================== */
 
-#define FW_VERSION      "2.57-sens"
+#define FW_VERSION      "2.58-sens"
 
 /* Должно совпадать с WIFI_BAUD в Core/Inc/mc_wifi.h */
 #define LINK_BAUD       230400u
@@ -332,6 +334,12 @@ a{color:var(--acc);text-decoration:none}
 </div>
 
 <div class="card">
+  <div class="row"><span>температура обмотки (оценка)</span><b><span id="thC">—</span> °C</b></div>
+  <div class="bar"><i id="thBar"></i></div>
+  <div class="row"><span>до 150 °C</span><b><span id="thPct">—</span> %</b></div>
+</div>
+
+<div class="card">
   <div class="row"><span>состояние</span><b id="st">—</b></div>
   <div class="row"><span>авария</span><b id="trip">—</b></div>
 </div>
@@ -390,6 +398,12 @@ async function tick(){
       bar('tqBar', clA>0?tqA/clA*100:0);
       $('mvV').textContent=fmt(j.mv,0)+' В';
       $('pW').textContent=fmt((j.mv||0)*rmsA,0)+' Вт';
+      var thC=(j.th!==undefined?j.th/10:null);
+      $('thC').textContent=thC===null?'—':fmt(thC,1);
+      var thp=(j.thp!==undefined?j.thp/10:0);
+      bar('thBar', thp);
+      $('thPct').textContent=thp?thp.toFixed(0)+' %':'—';
+      $('thC').style.color=thC>=130?'var(--bad)':(thC>=90?'var(--warn)':'');
       $('st').textContent=j.on?'ВКЛ':'ВЫКЛ';
       $('st').style.color=j.on?'var(--ok)':'var(--dim)';
       $('trip').textContent=j.trip?(TRIP[j.trip]||('код '+j.trip)):'нет';
@@ -540,6 +554,15 @@ ul.legend b{color:#c9d4e2;min-width:24px;font-weight:600;flex:0 0 auto}
       <div class="bar"><i id="dBar"></i></div>
       <div class="row"><span>напряжение двигателя</span><b id="mv">—</b></div>
       <div class="row"><span>мощность (Uср × Iср)</span><b id="pwr">—</b></div>
+    </div>
+
+    <div class="card">
+      <h2>Температура обмотки (оценка)</h2>
+      <div class="big"><span id="thC">—</span><small>°C</small></div>
+      <div class="bar"><i id="thBar"></i></div>
+      <div class="row"><span>до 150 °C</span><b id="thPct">—</b></div>
+      <div class="row"><span>R обмотки</span><b id="thR">—</b></div>
+      <div class="row"><span>потери I²R</span><b id="thP">—</b></div>
     </div>
 
     <div class="card">
@@ -1053,6 +1076,16 @@ function render(j){
      а не мощность из шины. */
   var pwr=j.mv*amp;
   $('pwr').textContent=(pwr>=100?Math.round(pwr):pwr.toFixed(1))+' Вт';
+  if(j.th!==undefined){
+    var tC=j.th/10;
+    $('thC').textContent=tC.toFixed(1);
+    var tp=(j.thp!==undefined?j.thp/10:0);
+    $('thPct').textContent=tp.toFixed(0)+' %';
+    bar('thBar', tp);
+    $('thC').style.color=tC>=130?'var(--bad)':(tC>=90?'var(--warn)':'');
+    if(j.rr!==undefined) $('thR').textContent=(j.rr/1000).toFixed(2)+' Ом';
+    if(j.pl!==undefined) $('thP').textContent=j.pl+' Вт';
+  }
   $('rpmNow').textContent=j.rpm+' об/мин';
   $('curNow').textContent=amp.toFixed(2)+' А';
 
