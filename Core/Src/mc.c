@@ -613,25 +613,15 @@ volatile uint32_t ramp_step_down = 30;
 volatile uint32_t line_voltage = 230;
 
 /* --- Расчётное напряжение клемм для модели (UO1) -------------------------
-   duty·bus недостаточно: шина проседает под током (~14 В/А: 211→190 при
-   1.5 А), ключ и диод уменьшают среднее на Vsw·d + Vd·(1−d).
-   line_voltage задаётся UV (150 → 211 В через √2), поэтому база берётся
-   из неё, а не жёстко 2110. Возвращает дВ (0.1 В). */
-#define BUS_SAG_DV_PER_A 140
-#define V_SW_MV          300
-#define V_DIODE_MV       700
+   Эмпирика (лог 12-07-01, 700 об/мин, 0.65 А): старое duty·UV150·√2 даёт
+   18.4 В, датчик 18.5 В — совпадает. Поправки на просадку шины (14 В/А) и
+   диод (0.7·(1−d)) занижали U до 11 В и давали «срыв»: модель считала
+   700 об/мин, реально было ~1430. Заводская kФ калибрована под старую
+   формулу, поэтому оставляем её; датчик — диагностика. */
 static int32_t calc_u_dv(uint32_t duty_pm, int32_t i_cnt)
 {
-  int32_t ia  = (i_cnt < 0) ? -i_cnt : i_cnt;
-  int32_t sag = (int32_t)(((int64_t)BUS_SAG_DV_PER_A * ia) / I_CNT_PER_A);
-  int32_t bus = (int32_t)(((int64_t)line_voltage * 141ULL) / 10ULL) - sag;
-  if (bus < 1700) bus = 1700;
-  if (duty_pm > 1000u) duty_pm = 1000u;
-  int32_t u = (int32_t)(((int64_t)duty_pm * bus) / 1000u);
-  u -= (int32_t)(((int64_t)V_SW_MV * duty_pm) / 1000u / 10u);
-  u -= (int32_t)(((int64_t)V_DIODE_MV * (1000u - duty_pm)) / 1000u / 10u);
-  if (u < 0) u = 0;
-  return u;
+  (void)i_cnt;
+  return (int32_t)(((uint64_t)duty_pm * line_voltage * 141ULL) / 1000ULL / 10ULL);
 }
 volatile uint8_t  mc_cfg_save_req = 0;
 volatile uint8_t  mc_cfg_reset_req = 0;   /* CF — стереть конфиг и перезагрузиться */
