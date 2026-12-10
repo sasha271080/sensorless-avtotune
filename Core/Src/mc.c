@@ -463,9 +463,15 @@ volatile int32_t  mc_p_loss   = 0;
 static int32_t    th_pct     = 0;   /* доля до 150 °C, 0..1000 */
 static int32_t    th_hot     = 0;   /* 1, если T > 130 °C */
 static int32_t    th_eta     = 0;   /* оценка времени до 150 °C, с (0 = не греется) */
+volatile uint32_t mc_thi_pm  = 0u;  /* таймер I²t-защиты, 0..1000 (1000 = порог) */
 static uint32_t   th_last_us = 0;
 static uint64_t   th_i2_acc  = 0;   /* накопленный mc_rms_sq по блокам */
 static uint32_t   th_i2_n    = 0;   /* сколько блоков накоплено */
+
+/* Сопротивление обмотки, Ом. Одно на весь проект: им пользуются оценщик
+   скорости (est_rpm), автомат пуска и тепловая модель. Загружается из CAL2;
+   до загрузки — 6 Ом (370 Вт). */
+static float est_r_ohm = 6.0f;   /* R обмотки, Ом: из загруженной модели или 6.0 */
 
 static void thermal_tick(void)
 {
@@ -486,7 +492,11 @@ static void thermal_tick(void)
   float i_avg = (float)mc_i_meas / (float)I_CNT_PER_A;
   float ai    = (i_avg < 0.0f) ? -i_avg : i_avg;
   float t_c   = (float)mc_temp_x10 / 10.0f;
-  float r     = ((float)TH_R0_MOHM / 1000.0f) *
+  /* База R — из загруженной модели (CAL2), а не жёсткая TH_R0: иначе для
+     250 Вт (R≈30 Ом) потери I²R занижались бы в 5 раз. TH_R0 остаётся
+     запасным значением до загрузки модели. */
+  float r0    = (est_r_ohm > 0.5f) ? est_r_ohm : ((float)TH_R0_MOHM / 1000.0f);
+  float r     = r0 *
                 (1.0f + ((float)TH_ALPHA_X1000 / 1000.0f) * (t_c - (float)TH_T_AMB_C));
   float p     = i_rms * i_rms * r + ai * ((float)TH_BRUSH_MV / 1000.0f);
   float cool  = (t_c - (float)TH_T_AMB_C) / ((float)TH_R_TH_X100 / 100.0f);
@@ -1545,10 +1555,6 @@ static uint16_t rst_cnt = 0;
    По умолчанию 0: режим задаётся командой SP, как раньше. */
 #define MC_SL_FORCE_MODEL        0u
 
-/* Сопротивление обмотки, Ом. Одно на весь проект: им пользуются и оценщик
-   скорости (est_rpm), и автомат пуска. */
-static float est_r_ohm = 6.0f;   /* R обмотки, Ом: из загруженной модели или 6.0 */
-
 #define MC_SL_PRECHARGE_MS       100u
 #define MC_SL_RAMP_TIMEOUT_MS    2500u
 #define MC_SL_SEARCH_TIMEOUT_MS  4000u
@@ -1811,7 +1817,8 @@ static void mc_sl_start_step(void)
   u = (uint32_t)(((uint64_t)mc_duty * line_voltage * 141ULL) / 1000ULL / 100ULL);
   /* Та же температурная поправка R, что в est_rpm: на прогретом моторе
      порог MC_SL_E_MIN_V не должен считаться по холодному R. */
-  float r_eff = est_r_ohm * ((float)mc_r_mohm / (float)TH_R0_MOHM);
+  float r_eff = (float)mc_r_mohm / 1000.0f;
+  if (r_eff < 0.1f) r_eff = est_r_ohm;
   e = (int32_t)u - (int32_t)(((float)i * r_eff) / (float)I_CNT_PER_A);
 
   drpm = mc_rpm_est - mc_sl_prev_rpm;
@@ -2593,10 +2600,16 @@ static void speed_and_limits(uint32_t dt_us)
     uint32_t th_max = (uint32_t)(((uint64_t)THERMAL_MAX_LIMIT
                        * current_limit * current_limit)
                        / ((uint64_t)CURRENT_LIMIT * CURRENT_LIMIT));
+    if (th_max > 0u)
+    {
+      uint32_t p = (uint32_t)(((uint64_t)thermal_integral * 1000u) / th_max);
+      mc_thi_pm = (p > 1000u) ? 1000u : p;
+    }
+    else mc_thi_pm = 0u;
     if (thermal_integral > th_max)
       trip_set(TRIP_THERMAL);
   }
-  else thermal_integral = 0;
+  else { thermal_integral = 0; mc_thi_pm = 0u; }
 
   /* --- Режим 0/1: длительная перегрузка с авторестартом ----------------- */
   if (mc_inverter_on && !tq_mode && mc_trip == TRIP_NONE &&
@@ -3806,7 +3819,8 @@ static int32_t est_rpm(int32_t u, int32_t i_cnt)
      множителем. При 25 °C множитель = 1, поэтому без прогрева правка
      ничего не меняет. Без неё на прогретом моторе I·R занижается,
      и west на низах завышается. */
-  float r_eff = est_r_ohm * ((float)mc_r_mohm / (float)TH_R0_MOHM);
+  float r_eff = (float)mc_r_mohm / 1000.0f;
+  if (r_eff < 0.1f) r_eff = est_r_ohm;
   float e = est_u_f - r_eff * i;
   if (e <= 0.0f) return 0;
   /* Малый ток — не помеха, если ЭДС уже заметна: на оборотах kФ·w >> I·R.
@@ -3988,7 +4002,7 @@ static void telemetry(void)
       "\"tl\":%u,\"ss\":%lu,\"ru\":%lu,\"rd\":%lu,\"te\":%u,\"me\":%u,\"hw\":%u,\"ad\":%lu,\"vs\":%u,"
       "\"vr\":%lu,\"rlo\":%lu,\"rhi\":%lu,\"prot\":%u,\"json\":%u,\"mv\":%lu,\"uv\":%lu,"
       /* Напряжение с AMC1311: umv — мВ на клеммах, uraw — сырая разность */
-      "\"umv\":%ld,\"uraw\":%ld,\"uok2\":%u,\"uval\":%u,\"th\":%d,\"rr\":%d,\"pl\":%d,\"thp\":%d,\"thf\":%d,\"tht\":%d,"
+      "\"umv\":%ld,\"uraw\":%ld,\"uok2\":%u,\"uval\":%u,\"th\":%d,\"rr\":%d,\"pl\":%d,\"thp\":%d,\"thf\":%d,\"tht\":%d,\"thi\":%lu,"
       "\"ol\":%u,\"olduty\":%lu,"
       "\"tq\":%u,\"tcap\":%lu,\"tband\":%lu,\"tdz\":%lu,"
       "\"trate\":%lu,\"timax\":%lu,\"tfloor\":%lu,\"thold\":%lu,"
@@ -4021,7 +4035,7 @@ static void telemetry(void)
       (unsigned long)motor_v, (unsigned long)line_voltage,
       (long)mc_u_dv * 100, (long)mc_u_raw, (unsigned)mc_u_ok, (unsigned)u_valid,
       (int)mc_temp_x10, (int)mc_r_mohm, (int)mc_p_loss,
-      (int)th_pct, (int)th_hot, (int)th_eta,
+      (int)th_pct, (int)th_hot, (int)th_eta, (unsigned long)mc_thi_pm,
       (unsigned)ol_mode, (unsigned long)ol_duty,
       (unsigned)tq_mode, (unsigned long)tq_rpm_cap, (unsigned long)tq_band,
       (unsigned long)tq_dz, (unsigned long)tq_rate, (unsigned long)tq_imax,

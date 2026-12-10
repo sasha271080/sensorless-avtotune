@@ -1,5 +1,5 @@
 /* ==========================================================================
-   ВЕРСИЯ ПАНЕЛИ 2.58     2026-12-10      индикатор температуры обмотки на главной и полной панели
+   ВЕРСИЯ ПАНЕЛИ 2.59     2026-12-10      таймер I²t-защиты (thi) в телеметрии и CSV
 
    1.0  базовая панель: телеметрия, команды, TCP-мост, PG-пинг
    1.1  два графика — обороты и ток, выбор серий, пауза, окно 60 с
@@ -47,6 +47,7 @@
         калибровочные средние uav/iav/wav/st, защиты по энкодеру
         отделены от контура скорости
 
+   2.59 в телеметрию и CSV добавлен thi — таймер I²t-защиты (0..1000).
    2.58 на главной и полной панели — индикатор температуры обмотки (оценка
         тепловой модели): °C, полоса до 150 °C, R обмотки и потери.
    2.57 доверие датчику напряжения: сброс только по выключению инвертора,
@@ -80,7 +81,7 @@
    2.34 главная панель восстановлена; AR показывает только свежий отчёт (X-Cal-Age).
    2.33 AP_PASS/STA_SSID вынесены из публичной копии; AR ждёт свежий отчёт.
    2.32 раздел «Автонастройка»: AT/AX/AR/AS из панели, статус и отчёт AR.
-   Открыли файл в Arduino IDE и в шапке видите 2.58 — версия свежая.
+   Открыли файл в Arduino IDE и в шапке видите 2.59 — версия свежая.
    Номер дублируется в панели: строка «диагностика» и /api/info (поле fw).
    ========================================================================== */
 
@@ -134,7 +135,7 @@
  *  НАСТРОЙКИ
  * ========================================================================== */
 
-#define FW_VERSION      "2.58-sens"
+#define FW_VERSION      "2.59-sens"
 
 /* Должно совпадать с WIFI_BAUD в Core/Inc/mc_wifi.h */
 #define LINK_BAUD       230400u
@@ -1012,7 +1013,7 @@ async function poll(){
         (j.mk!==undefined?j.mk:''), (j.mi!==undefined?j.mi:''), (j.md!==undefined?j.md:''),
         (j.bk!==undefined?j.bk:''), (j.bki!==undefined?j.bki:''), (j.bkd!==undefined?j.bkd:''),
         (j.mcf!==undefined?j.mcf:''),
-        (j.umv!==undefined?(j.umv/1000).toFixed(2):''), (j.uraw!==undefined?j.uraw:''), (j.uok2!==undefined?j.uok2:''), (j.uval!==undefined?j.uval:''), (j.th!==undefined?(j.th/10).toFixed(1):''), (j.rr!==undefined?j.rr:''), (j.pl!==undefined?j.pl:''), (j.thp!==undefined?(j.thp/10).toFixed(0):''), (j.thf!==undefined?j.thf:''), (j.tht!==undefined?j.tht:''),
+        (j.umv!==undefined?(j.umv/1000).toFixed(2):''), (j.uraw!==undefined?j.uraw:''), (j.uok2!==undefined?j.uok2:''), (j.uval!==undefined?j.uval:''), (j.th!==undefined?(j.th/10).toFixed(1):''), (j.rr!==undefined?j.rr:''), (j.pl!==undefined?j.pl:''), (j.thp!==undefined?(j.thp/10).toFixed(0):''), (j.thf!==undefined?j.thf:''), (j.tht!==undefined?j.tht:''), (j.thi!==undefined?j.thi:''),
         j.eg, j.eok, j.esp, j.eduty, j.ovr,
         j.fr, j.fd, j.sl, j.ss, j.ru, j.rd, j.uv, j.bt,
         j.cikp, j.ciki,
@@ -1428,7 +1429,7 @@ $('csvBtn').onclick=function(){
   csvOn=false;
   $('csvBtn').textContent='Записать CSV'; $('csvBtn').classList.remove('on');
   var head='t,rpm,rpm_set,cur_a,rms_a,duty_pct,mv,p_w,trip,'+
-           'iref_a,cl_cur_a,limit,bst,pot,on,ul,prot,tq,ol,auto,kpu,kiu,kdu,mk,mi,md,bk,bki,bkd,mcf,umv,uraw,uok2,uval,th,rr,pl,thp,thf,tht,eg,eok,esp,eduty,ovr,'+
+           'iref_a,cl_cur_a,limit,bst,pot,on,ul,prot,tq,ol,auto,kpu,kiu,kdu,mk,mi,md,bk,bki,bkd,mcf,umv,uraw,uok2,uval,th,rr,pl,thp,thf,tht,thi,eg,eok,esp,eduty,ovr,'+
            'fr,fd,sl,ss,ru,rd,uv,bt,cikp,ciki,cl_a,cn_a,tc,tb,tz,tr,tm_a,tf_a,ts,kp,ki,kd,tqp,up,on_sw,tg,rmp,rs,rn,ht,uav,iav_a,wav,west,ksc,sp,st,swant_a,sint,wp_a,ff_a,tfr,uok,ubs,wtx,wdr,cal,cal_target_ma,calpt,calpass,calwhy,kl,cmd\n';
   var blob=new Blob([head+csvRows.join('')],{type:'text/csv;charset=utf-8'});
   var a=document.createElement('a');
