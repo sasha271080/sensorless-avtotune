@@ -1,5 +1,5 @@
 /* ==========================================================================
-   ВЕРСИЯ ПАНЕЛИ 2.59     2026-12-10      таймер I²t-защиты (thi) в телеметрии и CSV
+   ВЕРСИЯ ПАНЕЛИ 2.60     2026-12-10      /api/data без String-копии, предел строк /cal
 
    1.0  базовая панель: телеметрия, команды, TCP-мост, PG-пинг
    1.1  два графика — обороты и ток, выбор серий, пауза, окно 60 с
@@ -47,6 +47,8 @@
         калибровочные средние uav/iav/wav/st, защиты по энкодеру
         отделены от контура скорости
 
+   2.60 /api/data отдаёт кадр через sendContent без копии в String;
+        в /cal предел rows снижен до 20000, как в главном CSV.
    2.59 в телеметрию и CSV добавлен thi — таймер I²t-защиты (0..1000).
    2.58 на главной и полной панели — индикатор температуры обмотки (оценка
         тепловой модели): °C, полоса до 150 °C, R обмотки и потери.
@@ -81,7 +83,7 @@
    2.34 главная панель восстановлена; AR показывает только свежий отчёт (X-Cal-Age).
    2.33 AP_PASS/STA_SSID вынесены из публичной копии; AR ждёт свежий отчёт.
    2.32 раздел «Автонастройка»: AT/AX/AR/AS из панели, статус и отчёт AR.
-   Открыли файл в Arduino IDE и в шапке видите 2.59 — версия свежая.
+   Открыли файл в Arduino IDE и в шапке видите 2.60 — версия свежая.
    Номер дублируется в панели: строка «диагностика» и /api/info (поле fw).
    ========================================================================== */
 
@@ -135,7 +137,7 @@
  *  НАСТРОЙКИ
  * ========================================================================== */
 
-#define FW_VERSION      "2.59-sens"
+#define FW_VERSION      "2.60-sens"
 
 /* Должно совпадать с WIFI_BAUD в Core/Inc/mc_wifi.h */
 #define LINK_BAUD       230400u
@@ -1950,7 +1952,7 @@ $('mdel').onclick=function(){ var n=$('msel').value; if(!n)return; if(!confirm('
 mselFill();
 $('log').onclick=function(){ logOn=!logOn; this.textContent=logOn?'СТОП ЗАПИСИ':'ЗАПИСЬ CSV'; $('msg').textContent=logOn?'запись начата':'запись остановлена'; };
 $('dl').onclick=function(){ var head='t,rpm,cur_a,target_a,cal,pt,pass,why,sok,trip,umv_mv,uraw,uok2,uval\n'; var blob=new Blob([head+rows.join('\n')+'\n'],{type:'text/csv;charset=utf-8'}); var a=document.createElement('a'); a.href=URL.createObjectURL(blob); a.download='cal-'+new Date().toISOString().slice(0,19).replace(/[:T]/g,'-')+'.csv'; a.click(); };
-async function tick(){ try{ var r=await fetch('/api/data',{cache:'no-store'}); var j=await r.json(); if(j && j.rpm!==undefined){ st=j; var I=(j.cur||0)/IC, T=(j.cali||0)/1000; $('cur').textContent=fmt(I,2); $('tgt').textContent=fmt(T,2); $('tgtma').textContent=(j.cali!==undefined?j.cali:'—'); $('set').textContent=fmt(j.rpm_set,0); $('rpm').textContent=fmt(j.rpm,0); $('st').textContent=ST[j.cal]||j.cal; $('pt').textContent=(j.calpt!==undefined?j.calpt:'—'); $('why').textContent=j.calwhy?('why: '+(WHY[j.calwhy]||j.calwhy)):''; $('pass').textContent=j.calpass?'PASS':''; $('sok').textContent=j.sok?'FLASH OK':''; $('trip').textContent=j.trip||0; $('umv').textContent=(j.umv===undefined?'—':(j.umv/1000).toFixed(2)); $('uraw').textContent=(j.uraw===undefined?'—':j.uraw); $('uok2').textContent=(j.uok2===undefined?'—':(j.uok2?'ОК':'НЕТ')); $('uval').textContent=(j.uval===undefined?'—':(j.uval?'ДА':'НЕТ')); $('th').textContent=(j.th===undefined?'—':(j.th/10).toFixed(1)); $('thp').textContent=(j.thp===undefined?'—':(j.thp/10).toFixed(0)); if(logOn && rows.length<100000){ rows.push([(Date.now()/1000).toFixed(2), j.rpm, I.toFixed(3), T.toFixed(3), j.cal, j.calpt, j.calpass, j.calwhy, j.sok, j.trip, j.umv, j.uraw, j.uok2, j.uval].join(',')); } } }catch(e){} setTimeout(tick,200); }
+async function tick(){ try{ var r=await fetch('/api/data',{cache:'no-store'}); var j=await r.json(); if(j && j.rpm!==undefined){ st=j; var I=(j.cur||0)/IC, T=(j.cali||0)/1000; $('cur').textContent=fmt(I,2); $('tgt').textContent=fmt(T,2); $('tgtma').textContent=(j.cali!==undefined?j.cali:'—'); $('set').textContent=fmt(j.rpm_set,0); $('rpm').textContent=fmt(j.rpm,0); $('st').textContent=ST[j.cal]||j.cal; $('pt').textContent=(j.calpt!==undefined?j.calpt:'—'); $('why').textContent=j.calwhy?('why: '+(WHY[j.calwhy]||j.calwhy)):''; $('pass').textContent=j.calpass?'PASS':''; $('sok').textContent=j.sok?'FLASH OK':''; $('trip').textContent=j.trip||0; $('umv').textContent=(j.umv===undefined?'—':(j.umv/1000).toFixed(2)); $('uraw').textContent=(j.uraw===undefined?'—':j.uraw); $('uok2').textContent=(j.uok2===undefined?'—':(j.uok2?'ОК':'НЕТ')); $('uval').textContent=(j.uval===undefined?'—':(j.uval?'ДА':'НЕТ')); $('th').textContent=(j.th===undefined?'—':(j.th/10).toFixed(1)); $('thp').textContent=(j.thp===undefined?'—':(j.thp/10).toFixed(0)); if(logOn && rows.length<20000){ rows.push([(Date.now()/1000).toFixed(2), j.rpm, I.toFixed(3), T.toFixed(3), j.cal, j.calpt, j.calpass, j.calwhy, j.sok, j.trip, j.umv, j.uraw, j.uok2, j.uval].join(',')); } } }catch(e){} setTimeout(tick,200); }
 tick();
 </script>
 </body></html>)HTML";
@@ -1998,7 +2000,11 @@ static void handleData()
 
   web.sendHeader("X-Stm", frameFresh() ? "ok" : "stale");
   web.sendHeader("X-Frame-Age", String(ageMs));
-  web.send(200, "application/json", lastFrame);
+  /* Отдаём кадр без копии в String: send(..., lastFrame) неявно создавал
+     String на 1.2 КБ каждые 200–300 мс и фрагментировал кучу. */
+  web.setContentLength(lastLen);
+  web.send(200, "application/json", "");
+  web.sendContent(lastFrame);
 }
 
 static void handleZones()

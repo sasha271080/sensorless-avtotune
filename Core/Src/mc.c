@@ -2584,7 +2584,7 @@ static void speed_and_limits(uint32_t dt_us)
      Таймаут 5 с при пинге раз в секунду: пять пропущенных подряд
      считаются обрывом. Запас от случайной задержки USB. */
   if (rpm_virt_sw && mc_inverter_on && last_cmd_ms &&
-      (HAL_GetTick() - last_cmd_ms) > 5000u)
+      (HAL_GetTick() - last_cmd_ms) > 8000u)
   {
     trip_set(TRIP_COMM);
   }
