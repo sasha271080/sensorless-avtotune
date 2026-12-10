@@ -2155,9 +2155,14 @@ static void process_block(const volatile uint16_t *buf)
     }
 
     uint8_t alive = (u_spread_now >= 3) ? 1u : 0u;
+    /* На выбеге (duty=0) сигнал постоянный, размах АЦП < 3 — это не мёртвый
+       канал, а настоящая ЭДС. Если доверие уже взято, не теряем его из-за
+       отсутствия пульсаций ШИМ; набор на малой скважности по-прежнему
+       требует alive. */
+    uint8_t live_ok = (mc_duty > UV_DUTY_PLAUS) ? alive : (alive || u_valid);
     /* Состояние самого датчика — для телеметрии. Оно не зависит от
        калибровки и доверия, поэтому проверять датчик можно на стоянке. */
-    mc_u_ok = (in_range && alive) ? 1u : 0u;
+    mc_u_ok = (in_range && live_ok) ? 1u : 0u;
 
     /* Доверие не зависит от скважности: на малом ходу и выбеге напряжение
        клемм — это противо-ЭДС, и датчик там точнее расчёта duty·bus.
@@ -2189,7 +2194,7 @@ static void process_block(const volatile uint16_t *buf)
         plaus_ok = 0u;   /* на малой скважности доверие не набираем */
       }
 
-      if (alive && in_range)
+      if (live_ok && in_range)
       {
         if (plaus_ok) { if (u_plaus_cnt < 16u) u_plaus_cnt++; }
         else          { u_plaus_cnt = 0u; }
@@ -2199,7 +2204,7 @@ static void process_block(const volatile uint16_t *buf)
       /* Доверие: калибровка улучшает точность, но не является условием.
          Без UZ/US требуем вдвое больше подтверждений по правдоподобию. */
       uint8_t need = (u_cal_zero && u_cal_gain) ? 8u : 16u;
-      uint8_t trusted = (in_range && alive && plaus_ok &&
+      uint8_t trusted = (in_range && live_ok && plaus_ok &&
                          u_plaus_cnt >= need) ? 1u : 0u;
       if (trusted) { if (u_ok_cnt < 2u) u_ok_cnt++; }
       else         { if (u_ok_cnt > 0u) u_ok_cnt--; }
@@ -2342,7 +2347,26 @@ static void speed_and_limits(uint32_t dt_us)
       int32_t ue = u_src_dv;
       int32_t ie = (mc_i_meas < 0) ? -mc_i_meas : mc_i_meas;
       est_dt_s = (float)dt_us / 1000000.0f;
-      mc_rpm_est = est_rpm((int32_t)ue, ie);
+      /* Модель применима только в моторинге: U = I·R + kФ·ω. На выбеге
+         (duty=0) напряжение — это ЭДС, а ток свободный/тормозной, знак
+         другой; считать оттуда west нельзя. */
+      uint8_t motoring = (mc_inverter_on && mc_duty > UV_DUTY_MIN &&
+                          mc_i_ref > 0 && mc_i_meas > 0) ? 1u : 0u;
+      if (motoring)
+      {
+        int32_t ne = est_rpm((int32_t)ue, ie);
+        int32_t d = ne - mc_rpm_est;
+        if (d > 120) d = 120;
+        if (d < -120) d = -120;
+        mc_rpm_est += d;
+      }
+      else
+      {
+        /* Выбег/торможение: держим последнюю оценку и медленно гасим
+           (tau ≈ 2 с), не пересчитывая из неверного уравнения. */
+        mc_rpm_est -= (int32_t)((float)mc_rpm_est * est_dt_s / 2.0f);
+        if (mc_rpm_est < 0) mc_rpm_est = 0;
+      }
     }
   }
   /* --- Источник скорости --------------------------------------------------
