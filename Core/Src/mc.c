@@ -451,7 +451,7 @@ static uint8_t    u_cal_gain  = 0u;       /* шкала откалиброван
    отключался ровно там, где нужен для модели. 1 % оставляет защиту от
    плавающего входа на стоянке, но пускает датчик на малый ход. */
 #define UV_DUTY_MIN     10u
-#define UV_DUTY_PLAUS   30u      /* 3 %: с этой скважности окно правдоподобия осмысленно */
+#define UV_DUTY_PLAUS   15u      /* 1.5 %: с этой скважности окно правдоподобия осмысленно */
 static uint8_t    u_plaus_cnt = 0u;       /* подряд сошлось с расчётом, 0..8 */
 /* --- Тепловая модель обмотки -------------------------------------------
    Считается раз в 100 мс (в telemetry). Модель первого порядка:
@@ -2137,6 +2137,14 @@ static void process_block(const volatile uint16_t *buf)
       if (mc_u_dv > 150 || mc_u_dv < -150) in_range = 0u;   /* |U| < 1.5 В */
     }
 
+    /* Если мотор крутится по энкодеру, а датчик показывает почти нуль —
+       это обрыв или «плавающий» вход, а не 0 В на клеммах: на 100 об/мин
+       ЭДС уже ~0.5–0.9 В. Без энкодера (SP1) проверить нечем. */
+    if (mc_rpm_enc > 100 || mc_rpm_enc < -100)
+    {
+      if (mc_u_dv < 50 && mc_u_dv > -50) in_range = 0u;   /* |U| < 0.5 В */
+    }
+
     uint8_t alive = (u_spread_now >= 3) ? 1u : 0u;
     /* Состояние самого датчика — для телеметрии. Оно не зависит от
        калибровки и доверия, поэтому проверять датчик можно на стоянке. */
@@ -2145,9 +2153,10 @@ static void process_block(const volatile uint16_t *buf)
     /* Доверие не зависит от скважности: на малом ходу и выбеге напряжение
        клемм — это противо-ЭДС, и датчик там точнее расчёта duty·bus.
        Сбрасываем только при выключенном инверторе. Набираем доверие там,
-       где расчёт вменяем (duty > 3 %), либо когда мотор уже крутится;
-       на самой малой скважности с неподвижным валом не набираем — там
-       плавающий вход неотличим от нуля. */
+       где расчёт вменяем (duty > 1.5 %), либо когда мотор уже крутится
+       (>100 об/мин, ЭДС заведомо больше 0.5 В); на самой малой скважности
+       с неподвижным валом не набираем — там плавающий вход неотличим
+       от нуля. */
     if (!mc_inverter_on)
     {
       u_plaus_cnt = 0u;
@@ -2157,7 +2166,7 @@ static void process_block(const volatile uint16_t *buf)
     else
     {
       uint8_t plaus_ok = 1u;
-      if (mc_duty > UV_DUTY_PLAUS)     /* окно осмысленно с 3 % */
+      if (mc_duty > UV_DUTY_PLAUS)     /* окно осмысленно с 1.5 % */
       {
         int32_t u_calc_dv = (int32_t)(((uint64_t)mc_duty * line_voltage * 141ULL) / 1000ULL / 10ULL);
         int32_t lim = u_calc_dv / 2 + 30;               /* 50 % + 3 В */
@@ -2165,8 +2174,8 @@ static void process_block(const volatile uint16_t *buf)
         if (mc_u_dv > u_calc_dv + lim) plaus_ok = 0u;
       }
       else if (u_valid == 0u &&
-               mc_rpm_enc < 50 && mc_rpm_enc > -50 &&
-               mc_rpm_meas < 50 && mc_rpm_meas > -50)
+               mc_rpm_enc < 100 && mc_rpm_enc > -100 &&
+               mc_rpm_meas < 100 && mc_rpm_meas > -100)
       {
         plaus_ok = 0u;   /* на малой скважности доверие не набираем */
       }
@@ -3924,12 +3933,22 @@ static void telemetry(void)
   {
     /* AT должен брать напряжение тем же источником, что и модель SP1:
        измеренным (если датчик доверенный), иначе расчётным. Иначе kФ из AT
-       и модель в работе согласуются по разным шинам. */
-    uint32_t cal_mv = u_valid
-        ? (uint32_t)(mc_u_dv < 0 ? -mc_u_dv : mc_u_dv)          /* уже в дВ */
-        : (uint32_t)(((uint64_t)mc_duty * line_voltage * 141ULL) / 1000ULL / 10ULL);
+       и модель в работе согласуются по разным шинам.
+       Отрицательный выброс (рекуперация/звон) не складываем по модулю —
+       такой блок пропускаем, иначе он сместит среднее окна. */
+    uint8_t  cal_ok = 1u;
+    uint32_t cal_mv;
+    if (u_valid)
+    {
+      if (mc_u_dv > 0) cal_mv = (uint32_t)mc_u_dv;   /* уже в дВ */
+      else             { cal_mv = 0u; cal_ok = 0u; }
+    }
+    else
+    {
+      cal_mv = (uint32_t)(((uint64_t)mc_duty * line_voltage * 141ULL) / 1000ULL / 10ULL);
+    }
     int32_t  cal_iv = (mc_i_meas < 0) ? -mc_i_meas : mc_i_meas;
-    cal_accum(cal_mv, (uint32_t)cal_iv, mc_rpm_meas);
+    if (cal_ok) cal_accum(cal_mv, (uint32_t)cal_iv, mc_rpm_meas);
     calx_step();
   }
 
