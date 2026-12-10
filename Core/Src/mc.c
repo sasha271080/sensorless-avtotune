@@ -409,6 +409,7 @@ volatile int32_t  mc_rpm_meas = 0;
    обновляется в телеметрии 10 раз в секунду. */
 volatile uint8_t  spd_src    = 0;
 volatile uint8_t  spd_act    = 0;
+static volatile uint8_t eq_override = 0u;   /* 1 — Q3 держит west по эталону */
 /* Модельный режим (SP1/SP2): отдельные множители коэффициентов и заморозка
    адаптаций. По умолчанию — рабочая точка 03.12.2026: Kp 160 % (MK1600),
    Ki 100 % (MI1000), Kd 40 % (MD400), заводская таблица (MT0),
@@ -484,6 +485,16 @@ static uint32_t   th_i2_n    = 0;   /* сколько блоков накопл�
    скорости (est_rpm), автомат пуска и тепловая модель. Загружается из CAL2;
    до загрузки — 6 Ом (370 Вт). */
 static float est_r_ohm = 6.0f;   /* R обмотки, Ом: из загруженной модели или 6.0 */
+
+/* Единый эффективный R: тепловой, но не ниже модельного (холодного).
+   Им пользуются и оценщик скорости, и проверка R3 — иначе на прогретом
+   моторе они считают по разным R и «разъезжаются». */
+static float r_eff_ohm(void)
+{
+  float r = (float)mc_r_mohm / 1000.0f;
+  if (r < est_r_ohm) r = est_r_ohm;
+  return r;
+}
 
 static void thermal_tick(void)
 {
@@ -1841,8 +1852,7 @@ static void mc_sl_start_step(void)
   u = (uint32_t)(((uint64_t)mc_duty * line_voltage * 141ULL) / 1000ULL / 100ULL);
   /* Та же температурная поправка R, что в est_rpm: на прогретом моторе
      порог MC_SL_E_MIN_V не должен считаться по холодному R. */
-  float r_eff = (float)mc_r_mohm / 1000.0f;
-  if (r_eff < 0.1f) r_eff = est_r_ohm;
+  float r_eff = r_eff_ohm();
   e = (int32_t)u - (int32_t)(((float)i * r_eff) / (float)I_CNT_PER_A);
 
   drpm = mc_rpm_est - mc_sl_prev_rpm;
@@ -2200,7 +2210,7 @@ static void process_block(const volatile uint16_t *buf)
       float ai = (float)((mc_i_meas < 0) ? -mc_i_meas : mc_i_meas) / (float)I_CNT_PER_A;
       if (ai > 0.3f)                     /* ниже — проверка недостоверна */
       {
-        float u_exp = est_kphi(ai) * (float)mc_rpm_enc + ai * est_r_ohm;
+        float u_exp = est_kphi(ai) * (float)mc_rpm_enc + ai * r_eff_ohm();
         float u_mea = (float)mc_u_dv / 10.0f;
         float tol = ((u_exp < 0.0f) ? -u_exp : u_exp) * 0.5f + 0.5f;
         if (u_mea - u_exp > tol || u_exp - u_mea > tol) in_range = 0u;
@@ -2336,6 +2346,7 @@ static void process_block(const volatile uint16_t *buf)
 /* Оценщик объявлен ниже — таблицы и подстройка живут рядом с телеметрией,
    но вызывается он уже из контура управления. */
 static int32_t est_rpm(int32_t u, int32_t i_cnt);
+static volatile int32_t est_z_rpm = 0;   /* сырая оценка модели для кросс-проверки */
 static float est_dt_s = 0.004f;   /* шаг оценки, ставится из контура */
 
 /* --- Кольцо трассировки контура (см. LoopTrace_t в mc.h) ---------------
@@ -2459,6 +2470,51 @@ static void speed_and_limits(uint32_t dt_us)
       }
       if (mc_rpm_est < 0) mc_rpm_est = 0;
     }
+  }
+  /* --- Защита от ложного равновесия --------------------------------------
+     Модель самосогласована: при смещённом U она устойчиво держит неверную
+     скорость. Сверяем СЫРУЮ оценку модели (est_z_rpm) с независимым
+     источником: энкодер (стенд) или доверенный датчик (UO0). Расхождение
+     >25 % дольше ~0.5 с при токе >0.12 А — оценка модели ненадёжна:
+     подтягиваем west к эталону и держим, пока сама модель не сойдётся
+     с ним (иначе оценщик возвращает смещённое значение за ~50 мс). */
+  {
+    static uint16_t eq_bad = 0u;
+    static uint8_t  eq_on  = 0u;
+    static int32_t  eq_ref = 0;
+    int32_t ref = 0;
+    if (mc_rpm_enc > 150 || mc_rpm_enc < -150)
+      ref = mc_rpm_enc;
+    else if (u_valid && mc_duty > UV_DUTY_PLAUS && mc_i_meas > 200)
+    {
+      float ia = (float)mc_i_meas / (float)I_CNT_PER_A;
+      float kf = est_kphi(ia);
+      if (kf > 1e-4f)
+        ref = (int32_t)(((float)(mc_u_dv / 10) - est_r_ohm * ia) / kf);
+    }
+    if (!mc_inverter_on || ref <= 150)
+    {
+      eq_bad = 0u;
+      eq_on  = 0u;
+    }
+    else
+    {
+      int32_t d = est_z_rpm - ref;
+      if (d < 0) d = -d;
+      if ((int32_t)d * 100 > ref * 25 && mc_i_ref > 100)
+      { if (eq_bad < 60000u) eq_bad += 4u; }
+      else eq_bad = 0u;
+
+      if (eq_bad > 500u) { eq_on = 1u; eq_ref = ref; eq_bad = 0u; }
+      if (eq_on)
+      {
+        mc_rpm_est = eq_ref;
+        int32_t d2 = est_z_rpm - eq_ref;
+        if (d2 < 0) d2 = -d2;
+        if ((int32_t)d2 * 100 <= eq_ref * 25) eq_on = 0u;  /* модель сошлась */
+      }
+    }
+    eq_override = eq_on;
   }
   /* --- Источник скорости --------------------------------------------------
      spd_src: 0 — энкодер, 1 — модель, 2 — авто (модель, если энкодер молчит,
@@ -3936,8 +3992,7 @@ static int32_t est_rpm(int32_t u, int32_t i_cnt)
      множителем. При 25 °C множитель = 1, поэтому без прогрева правка
      ничего не меняет. Без неё на прогретом моторе I·R занижается,
      и west на низах завышается. */
-  float r_eff = (float)mc_r_mohm / 1000.0f;
-  if (r_eff < 0.1f) r_eff = est_r_ohm;
+  float r_eff = r_eff_ohm();
   float e = est_u_f - r_eff * i;
   if (e <= 0.0f) return 0;
   /* Малый ток — не помеха, если ЭДС уже заметна: на оборотах kФ·w >> I·R.
@@ -3985,6 +4040,7 @@ static int32_t est_rpm(int32_t u, int32_t i_cnt)
   if (wf > (float)(2 * RPM_MAX)) wf = (float)(2 * RPM_MAX);
   int32_t w = (int32_t)wf;
 #endif
+  est_z_rpm = w;
 
   /* --- подстройка по энкодеру ------------------------------------------
      Эталон — только независимая цепочка от энкодера (mc_rpm_enc), иначе
@@ -4112,7 +4168,7 @@ static void telemetry(void)
     const char *kl1 = mc_cmd_log_busy ? "" : mc_cmd_log[mc_cmd_log_pos & 3u];
     const char *kl2 = mc_cmd_log_busy ? "" : mc_cmd_log[(mc_cmd_log_pos + 1u) & 3u];
     int len = snprintf(sbuf[jsel], sizeof(sbuf[jsel]),
-      "{\"cur\":%ld,\"rms\":%lu,\"pot\":%lu,\"tqp\":%lu,\"rpm\":%ld,\"rpm_set\":%ld,"
+      "{\"cur\":%ld,\"rms\":%lu,\"pot\":%lu,\"tqp\":%lu,\"rpm\":%ld,\"rpm_set\":%ld,\"renc\":%ld,\"eq\":%u,"
       "\"limit\":%lu,\"auto\":%u,\"rip\":%u,\"on\":%u,\"on_sw\":%u,\"ul\":%u,\"cl\":%lu,\"cls\":%lu,\"dl\":%u,"
       "\"cn\":%lu,"
       "\"fr\":%lu,\"fd\":%lu,\"sl\":%lu,"
@@ -4138,7 +4194,7 @@ static void telemetry(void)
       "\"cal\":%u,\"cali\":%lu,\"calpt\":%u,\"calpass\":%u,\"calwhy\":%u,\"sok\":%u,"
       "\"kl\":\"%s;%s\"}\r\n",
       (long)mc_i_meas, (unsigned long)mc_rms, (unsigned long)mc_pot_raw, (unsigned long)tq_pot_raw,
-      (long)mc_rpm_meas, (long)mc_rpm_set,
+      (long)mc_rpm_meas, (long)mc_rpm_set, (long)mc_rpm_enc, (unsigned)eq_override,
       (unsigned long)current_limit, (unsigned)pid_auto, (unsigned)pid_ripple,
       (unsigned)mc_inverter_on, (unsigned)inverter_sw, (unsigned)mc_armed,
       (unsigned long)current_limit, (unsigned long)current_limit_set,
