@@ -2069,6 +2069,8 @@ void mc_u_span(int32_t millivolts)
 void mc_adc_half(void) { adc_seq++; if (half_ready || full_ready) adc_overrun++; half_ready = 1; }
 void mc_adc_full(void) { adc_seq++; if (half_ready || full_ready) adc_overrun++; full_ready = 1; }
 
+static float est_kphi(float i);   /* определена ниже; нужна проверке датчика */
+
 static void process_block(const volatile uint16_t *buf)
 {
   const uint32_t n = ADC_HALF_SETS;
@@ -2154,19 +2156,33 @@ static void process_block(const volatile uint16_t *buf)
       if (mc_u_dv < 50 && mc_u_dv > -50) in_range = 0u;   /* |U| < 0.5 В */
     }
 
-    uint8_t alive = (u_spread_now >= 3) ? 1u : 0u;
-    /* Ниже ~400 об/мин расчёт duty·bus недостоверен: контур тока пульсирует,
-       скважность скачет 1.7…14 %, и mv прыгает 3…30 В. Окно правдоподобия
-       там сравнивает датчик с мусором, поэтому ниже 400 его не применяем —
-       доверяем диапазону и живости. */
-    uint8_t low_speed = ((mc_rpm_meas < 400 && mc_rpm_meas > -400) &&
-                         (mc_rpm_enc < 400 && mc_rpm_enc > -400)) ? 1u : 0u;
+    /* Живость канала: размах АЦП. RC 4.7 мкФ давит пульсации, поэтому
+       одиночный блок может дать размах 2–5 отсчётов при пороге 3 и
+       мигать. Держим alive 128 блоков (~35 мс), чтобы счётчик доверия
+       не рвался; мёртвый канал (размах 0) всё равно снимает доверие. */
+    static uint16_t alive_hold = 0u;
+    if (u_spread_now >= 2) alive_hold = 128u;
+    else if (alive_hold)   alive_hold--;
+    uint8_t alive = (alive_hold > 0u) ? 1u : 0u;
+
+    /* SP0: если энкодер жив, измеренное напряжение должно следовать за
+       kФ·rpm + I·R. Ловит залипший вход на средних/высоких оборотах;
+       ниже 400 модель сама неточна, поэтому там не применяем. */
+    if (mc_rpm_enc > 400 || mc_rpm_enc < -400)
+    {
+      float ai = (float)((mc_i_meas < 0) ? -mc_i_meas : mc_i_meas) / (float)I_CNT_PER_A;
+      float u_exp = est_kphi(ai) * (float)mc_rpm_enc +
+                    ai * ((float)mc_r_mohm / 1000.0f);
+      float u_mea = (float)mc_u_dv / 10.0f;
+      float tol = ((u_exp < 0.0f) ? -u_exp : u_exp) * 0.5f + 0.5f;
+      if (u_mea - u_exp > tol || u_exp - u_mea > tol) in_range = 0u;
+    }
+
     /* На выбеге (duty=0) сигнал постоянный, размах АЦП < 3 — это не мёртвый
        канал, а настоящая ЭДС. Если доверие уже взято, не теряем его из-за
        отсутствия пульсаций ШИМ; набор на малой скважности по-прежнему
        требует alive. */
-    uint8_t live_ok = (low_speed || mc_duty <= UV_DUTY_PLAUS)
-                        ? (alive || u_valid) : alive;
+    uint8_t live_ok = (mc_duty > UV_DUTY_PLAUS) ? alive : (alive || u_valid);
     /* Состояние самого датчика — для телеметрии. Оно не зависит от
        калибровки и доверия, поэтому проверять датчик можно на стоянке. */
     mc_u_ok = (in_range && live_ok) ? 1u : 0u;
@@ -2187,14 +2203,18 @@ static void process_block(const volatile uint16_t *buf)
     else
     {
       uint8_t plaus_ok = 1u;
-      if (!low_speed && mc_duty > UV_DUTY_PLAUS)     /* окно осмысленно с 1.5 % и выше 400 */
+      if (mc_duty > UV_DUTY_PLAUS)     /* окно осмысленно с 1.5 % */
       {
         int32_t u_calc_dv = (int32_t)(((uint64_t)mc_duty * line_voltage * 141ULL) / 1000ULL / 10ULL);
-        /* Асимметричное окно: расчёт на малой скважности занижен (мёртвое
-           время, падение на ключе/диоде), поэтому вверх пускаем до
-           1.5·calc + 6 В, вниз — не ниже половины расчётного. */
-        int32_t lo = u_calc_dv / 2;
-        int32_t hi = u_calc_dv + u_calc_dv / 2 + 60;
+        /* Сравниваем с EMA расчётного, а не с мгновенным: при пульсирующем
+           токе mv скачет 3…30 В, и окно по мгновенному отсекает живой
+           датчик. tau ≈ 16 блоков × 273 мкс ≈ 4.4 мс. */
+        static int32_t u_calc_f_dv = 0;
+        static uint8_t u_calc_init = 0u;
+        if (!u_calc_init) { u_calc_f_dv = u_calc_dv; u_calc_init = 1u; }
+        else              { u_calc_f_dv += (u_calc_dv - u_calc_f_dv) / 16; }
+        int32_t lo = u_calc_f_dv / 2;
+        int32_t hi = u_calc_f_dv + u_calc_f_dv / 2 + 60;
         if (mc_u_dv < lo || mc_u_dv > hi) plaus_ok = 0u;
       }
       else if (u_valid == 0u &&
