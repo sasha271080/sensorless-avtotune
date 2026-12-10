@@ -451,6 +451,7 @@ static uint8_t    u_cal_gain  = 0u;       /* шкала откалиброван
    отключался ровно там, где нужен для модели. 1 % оставляет защиту от
    плавающего входа на стоянке, но пускает датчик на малый ход. */
 #define UV_DUTY_MIN     10u
+#define UV_DUTY_PLAUS   30u      /* 3 %: с этой скважности окно правдоподобия осмысленно */
 static uint8_t    u_plaus_cnt = 0u;       /* подряд сошлось с расчётом, 0..8 */
 /* --- Тепловая модель обмотки -------------------------------------------
    Считается раз в 100 мс (в telemetry). Модель первого порядка:
@@ -1808,7 +1809,10 @@ static void mc_sl_start_step(void)
      обороты выше порога, скачок оценки правдоподобен. --- */
   i = (mc_i_meas < 0) ? -mc_i_meas : mc_i_meas;
   u = (uint32_t)(((uint64_t)mc_duty * line_voltage * 141ULL) / 1000ULL / 100ULL);
-  e = (int32_t)u - (int32_t)(((float)i * est_r_ohm) / (float)I_CNT_PER_A);
+  /* Та же температурная поправка R, что в est_rpm: на прогретом моторе
+     порог MC_SL_E_MIN_V не должен считаться по холодному R. */
+  float r_eff = est_r_ohm * ((float)mc_r_mohm / (float)TH_R0_MOHM);
+  e = (int32_t)u - (int32_t)(((float)i * r_eff) / (float)I_CNT_PER_A);
 
   drpm = mc_rpm_est - mc_sl_prev_rpm;
   if (drpm < 0) drpm = -drpm;
@@ -2119,29 +2123,32 @@ static void process_block(const volatile uint16_t *buf)
     if (mc_u_dv > 6000)  mc_u_dv = 6000;
     if (mc_u_dv < -6000) mc_u_dv = -6000;
 
-    /* Достоверность. Границы ловят fail-safe (−2.5 В) и клиппинг, но НЕ
-       отключённый датчик: там du = 0, что неотличимо от 0 В на клеммах.
-       Поэтому сверяем с расчётом по скважности: при заметной скважности
-       измеренное не должно быть сильно меньше (и заметно больше) расчётного.
-       Гистерезис 2 кадра, чтобы не дребезжало на границе. */
+    /* Достоверность. Границы ловят fail-safe (−2.5 В) и клиппинг. */
     uint8_t in_range = (du > -900 && du < 2600) ? 1u : 0u;
-    uint8_t plausible = 1u;
-    if (mc_duty > UV_DUTY_MIN)         /* скважность больше 1 % */
+
+    /* На стоянке без тока на клеммах обязан быть нуль: окно по скважности
+       там ничего не отсекает, и «плавающий» вход со смещением выглядит
+       правдоподобно. Ловим его абсолютной проверкой. */
+    if (mc_duty <= UV_DUTY_MIN &&
+        mc_rpm_enc < 30 && mc_rpm_enc > -30 &&
+        mc_rpm_meas < 30 && mc_rpm_meas > -30 &&
+        mc_i_meas < 167 && mc_i_meas > -167)   /* ток < 0.2 А */
     {
-      int32_t u_calc_dv = (int32_t)(((uint64_t)mc_duty * line_voltage * 141ULL) / 1000ULL / 10ULL);
-      int32_t lim = u_calc_dv / 3 + 50;               /* 33 % + 5 В */
-      if (mc_u_dv < u_calc_dv - lim) plausible = 0u;
-      if (mc_u_dv > u_calc_dv + lim) plausible = 0u;
+      if (mc_u_dv > 150 || mc_u_dv < -150) in_range = 0u;   /* |U| < 1.5 В */
     }
+
     uint8_t alive = (u_spread_now >= 3) ? 1u : 0u;
     /* Состояние самого датчика — для телеметрии. Оно не зависит от
        калибровки и доверия, поэтому проверять датчик можно на стоянке. */
     mc_u_ok = (in_range && alive) ? 1u : 0u;
-    /* Доверие не переживает ни останов инвертора, ни спад скважности ниже
-       1 %: датчик, снятый на стоянке или на самом малом ходу, не должен
-       остаться доверенным. Перепроверка после пуска — до 16 блоков (~4.4 мс)
-       без UZ/US, 8 блоков (~2 мс) при откалиброванных нуле и шкале. */
-    if (!mc_inverter_on || mc_duty <= UV_DUTY_MIN)
+
+    /* Доверие не зависит от скважности: на малом ходу и выбеге напряжение
+       клемм — это противо-ЭДС, и датчик там точнее расчёта duty·bus.
+       Сбрасываем только при выключенном инверторе. Набираем доверие там,
+       где расчёт вменяем (duty > 3 %), либо когда мотор уже крутится;
+       на самой малой скважности с неподвижным валом не набираем — там
+       плавающий вход неотличим от нуля. */
+    if (!mc_inverter_on)
     {
       u_plaus_cnt = 0u;
       u_ok_cnt    = 0u;
@@ -2149,24 +2156,32 @@ static void process_block(const volatile uint16_t *buf)
     }
     else
     {
-      /* Датчик становится доверенным только после калибровки нуля И шкалы
-         и после нескольких блоков подряд, где он сошёлся с расчётом под
-         нагрузкой. Пока он не подключён или не откалиброван, модель
-         обязана жить на расчёте: «плавающий» вход на малой скважности
-         неотличим от нуля. */
-      if (alive)
+      uint8_t plaus_ok = 1u;
+      if (mc_duty > UV_DUTY_PLAUS)     /* окно осмысленно с 3 % */
       {
-        if (plausible) { if (u_plaus_cnt < 16u) u_plaus_cnt++; }
-        else           { u_plaus_cnt = 0u; }
+        int32_t u_calc_dv = (int32_t)(((uint64_t)mc_duty * line_voltage * 141ULL) / 1000ULL / 10ULL);
+        int32_t lim = u_calc_dv / 2 + 30;               /* 50 % + 3 В */
+        if (mc_u_dv < u_calc_dv - lim) plaus_ok = 0u;
+        if (mc_u_dv > u_calc_dv + lim) plaus_ok = 0u;
       }
-      else
+      else if (u_valid == 0u &&
+               mc_rpm_enc < 50 && mc_rpm_enc > -50 &&
+               mc_rpm_meas < 50 && mc_rpm_meas > -50)
       {
-        u_plaus_cnt = 0u;
+        plaus_ok = 0u;   /* на малой скважности доверие не набираем */
       }
+
+      if (alive && in_range)
+      {
+        if (plaus_ok) { if (u_plaus_cnt < 16u) u_plaus_cnt++; }
+        else          { u_plaus_cnt = 0u; }
+      }
+      else u_plaus_cnt = 0u;
+
       /* Доверие: калибровка улучшает точность, но не является условием.
          Без UZ/US требуем вдвое больше подтверждений по правдоподобию. */
       uint8_t need = (u_cal_zero && u_cal_gain) ? 8u : 16u;
-      uint8_t trusted = (in_range && plausible && alive &&
+      uint8_t trusted = (in_range && alive && plaus_ok &&
                          u_plaus_cnt >= need) ? 1u : 0u;
       if (trusted) { if (u_ok_cnt < 2u) u_ok_cnt++; }
       else         { if (u_ok_cnt > 0u) u_ok_cnt--; }
@@ -3777,7 +3792,13 @@ static int32_t est_rpm(int32_t u, int32_t i_cnt)
   est_u_f += ((float)u / 10.0f - est_u_f) * alpha;   /* u приходит в dV */
   est_i_f += ((float)i_cnt - est_i_f) * alpha;
   float i = est_i_f / (float)I_CNT_PER_A;
-  float e = est_u_f - est_r_ohm * i;
+  /* R обмотки растёт с температурой (медь +0.4 %/°C). Тепловая модель уже
+     считает mc_r_mohm от TH_R0_MOHM; масштабируем модельный R тем же
+     множителем. При 25 °C множитель = 1, поэтому без прогрева правка
+     ничего не меняет. Без неё на прогретом моторе I·R занижается,
+     и west на низах завышается. */
+  float r_eff = est_r_ohm * ((float)mc_r_mohm / (float)TH_R0_MOHM);
+  float e = est_u_f - r_eff * i;
   if (e <= 0.0f) return 0;
   /* Малый ток — не помеха, если ЭДС уже заметна: на оборотах kФ·w >> I·R.
      Ноль отдаём только когда нет ни тока, ни ЭДС (низкие обороты/стоя). */
@@ -3901,7 +3922,12 @@ static void telemetry(void)
   /* Калибровка не должна зависеть от формата кадра и от выгрузок зон/лога:
      окно и автомат считаются всегда, до ветки json_mode. */
   {
-    uint32_t cal_mv = (uint32_t)(((uint64_t)mc_duty * line_voltage * 141ULL) / 1000ULL / 10ULL);   /* десятые доли вольта */
+    /* AT должен брать напряжение тем же источником, что и модель SP1:
+       измеренным (если датчик доверенный), иначе расчётным. Иначе kФ из AT
+       и модель в работе согласуются по разным шинам. */
+    uint32_t cal_mv = u_valid
+        ? (uint32_t)(mc_u_dv < 0 ? -mc_u_dv : mc_u_dv)          /* уже в дВ */
+        : (uint32_t)(((uint64_t)mc_duty * line_voltage * 141ULL) / 1000ULL / 10ULL);
     int32_t  cal_iv = (mc_i_meas < 0) ? -mc_i_meas : mc_i_meas;
     cal_accum(cal_mv, (uint32_t)cal_iv, mc_rpm_meas);
     calx_step();
@@ -3943,7 +3969,7 @@ static void telemetry(void)
       "\"tl\":%u,\"ss\":%lu,\"ru\":%lu,\"rd\":%lu,\"te\":%u,\"me\":%u,\"hw\":%u,\"ad\":%lu,\"vs\":%u,"
       "\"vr\":%lu,\"rlo\":%lu,\"rhi\":%lu,\"prot\":%u,\"json\":%u,\"mv\":%lu,\"uv\":%lu,"
       /* Напряжение с AMC1311: umv — мВ на клеммах, uraw — сырая разность */
-      "\"umv\":%ld,\"uraw\":%ld,\"uok2\":%u,\"th\":%d,\"rr\":%d,\"pl\":%d,\"thp\":%d,\"thf\":%d,\"tht\":%d,"
+      "\"umv\":%ld,\"uraw\":%ld,\"uok2\":%u,\"uval\":%u,\"th\":%d,\"rr\":%d,\"pl\":%d,\"thp\":%d,\"thf\":%d,\"tht\":%d,"
       "\"ol\":%u,\"olduty\":%lu,"
       "\"tq\":%u,\"tcap\":%lu,\"tband\":%lu,\"tdz\":%lu,"
       "\"trate\":%lu,\"timax\":%lu,\"tfloor\":%lu,\"thold\":%lu,"
@@ -3974,7 +4000,7 @@ static void telemetry(void)
       (unsigned long)rpm_lo, (unsigned long)rpm_hi,
       (unsigned)current_prot_mode, (unsigned)json_mode,
       (unsigned long)motor_v, (unsigned long)line_voltage,
-      (long)mc_u_dv * 100, (long)mc_u_raw, (unsigned)mc_u_ok,
+      (long)mc_u_dv * 100, (long)mc_u_raw, (unsigned)mc_u_ok, (unsigned)u_valid,
       (int)mc_temp_x10, (int)mc_r_mohm, (int)mc_p_loss,
       (int)th_pct, (int)th_hot, (int)th_eta,
       (unsigned)ol_mode, (unsigned long)ol_duty,
