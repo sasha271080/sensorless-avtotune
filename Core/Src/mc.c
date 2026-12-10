@@ -2155,11 +2155,18 @@ static void process_block(const volatile uint16_t *buf)
     }
 
     uint8_t alive = (u_spread_now >= 3) ? 1u : 0u;
+    /* Ниже ~400 об/мин расчёт duty·bus недостоверен: контур тока пульсирует,
+       скважность скачет 1.7…14 %, и mv прыгает 3…30 В. Окно правдоподобия
+       там сравнивает датчик с мусором, поэтому ниже 400 его не применяем —
+       доверяем диапазону и живости. */
+    uint8_t low_speed = ((mc_rpm_meas < 400 && mc_rpm_meas > -400) &&
+                         (mc_rpm_enc < 400 && mc_rpm_enc > -400)) ? 1u : 0u;
     /* На выбеге (duty=0) сигнал постоянный, размах АЦП < 3 — это не мёртвый
        канал, а настоящая ЭДС. Если доверие уже взято, не теряем его из-за
        отсутствия пульсаций ШИМ; набор на малой скважности по-прежнему
        требует alive. */
-    uint8_t live_ok = (mc_duty > UV_DUTY_PLAUS) ? alive : (alive || u_valid);
+    uint8_t live_ok = (low_speed || mc_duty <= UV_DUTY_PLAUS)
+                        ? (alive || u_valid) : alive;
     /* Состояние самого датчика — для телеметрии. Оно не зависит от
        калибровки и доверия, поэтому проверять датчик можно на стоянке. */
     mc_u_ok = (in_range && live_ok) ? 1u : 0u;
@@ -2180,7 +2187,7 @@ static void process_block(const volatile uint16_t *buf)
     else
     {
       uint8_t plaus_ok = 1u;
-      if (mc_duty > UV_DUTY_PLAUS)     /* окно осмысленно с 1.5 % */
+      if (!low_speed && mc_duty > UV_DUTY_PLAUS)     /* окно осмысленно с 1.5 % и выше 400 */
       {
         int32_t u_calc_dv = (int32_t)(((uint64_t)mc_duty * line_voltage * 141ULL) / 1000ULL / 10ULL);
         /* Асимметричное окно: расчёт на малой скважности занижен (мёртвое
