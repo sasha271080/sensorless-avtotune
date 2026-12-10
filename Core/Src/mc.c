@@ -441,6 +441,7 @@ volatile int32_t  mc_i_meas   = 0;
 volatile int32_t  mc_u_raw    = 0;
 volatile int32_t  mc_u_dv     = 0;
 volatile uint8_t  mc_u_ok     = 0u;   /* живость+диапазон: состояние датчика */
+volatile uint8_t  mc_u_force_calc = 1u; /* 1 — модель всегда на расчётном U (UO1), 0 — датчик (UO0) */
 static int32_t    u_raw_ffx   = 0;        /* фильтр разности в Q8, чтобы не было мёртвой зоны */
 static int32_t    u_gain_uv   = 135000;   /* 0.135 В/отсчёт по номиналам делителя */
 static int32_t    u_off_cnt   = 0;
@@ -2239,6 +2240,9 @@ static void process_block(const volatile uint16_t *buf)
       if (trusted) { if (u_ok_cnt < 2u) u_ok_cnt++; }
       else         { if (u_ok_cnt > 0u) u_ok_cnt--; }
       u_valid = (u_ok_cnt >= 2u) ? 1u : 0u;
+      /* UO1: датчик остаётся диагностикой, модель считает по duty·bus и
+         заводской kФ. uval при этом честно 0 — видно, что источник расчёт. */
+      if (mc_u_force_calc) u_valid = 0u;
     }
   }
 

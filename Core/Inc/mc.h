@@ -207,6 +207,7 @@ void mc_zones_default(void);
 extern volatile int32_t mc_u_raw;
 extern volatile int32_t mc_u_dv;
 extern volatile uint8_t mc_u_ok;   /* датчик жив и в диапазоне (для телеметрии) */
+extern volatile uint8_t mc_u_force_calc; /* 1 — модель на расчёте (UO1), 0 — датчик (UO0) */
 extern volatile int32_t mc_temp_x10;  /* оценка температуры обмотки, 0.1 °C */
 extern volatile int32_t mc_r_mohm;    /* оценка сопротивления обмотки, мОм */
 extern volatile int32_t mc_p_loss;    /* мощность потерь в обмотке, Вт */

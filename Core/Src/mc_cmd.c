@@ -388,6 +388,14 @@ void mc_cmd_parse(const uint8_t *buf, uint32_t len)
   if (match(buf, len, "US", 2) && parse_u32(buf, len, 2, &v))
   { if (!mc_cal_busy() && !mc_inverter_on) mc_u_span((int32_t)v); return; }
 
+  /* UO0/UO1 — источник напряжения для модели.
+     UO1 — расчёт duty·bus и заводская kФ, датчик только диагностика;
+     UO0 — датчик, если он проходит доверие. После сброса — UO1. */
+  if (match(buf, len, "UO", 2) && len >= 3)
+  { if (buf[2] == '0' || buf[2] == '1')
+      mc_u_force_calc = (buf[2] == '1') ? 1u : 0u;
+    return; }
+
   if (buf[0] == 'Z' && len >= 4 && buf[1] >= '0' && buf[1] <= '9')
   {
     if (mc_cal_busy()) return;
