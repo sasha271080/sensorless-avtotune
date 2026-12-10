@@ -2516,7 +2516,10 @@ static void speed_and_limits(uint32_t dt_us)
   {
     int32_t ea = (rpm_enc < 0) ? -rpm_enc : rpm_enc;
     if (spd_src == 1u)
-      src = (ea > 0 && ea < 500) ? 0u : 1u;
+      /* Включая ea==0: на стоянке модель не наблюдаема, и при пуске
+         оценка «уплывала» за уставкой, ток не подавался. Пока энкодер
+         жив, стартуем по нему; выше 500 — модель. */
+      src = (ea < 500) ? 0u : 1u;
     else if (spd_src == 2u)
     {
       if      (ea > 500)              src2 = 1u;
