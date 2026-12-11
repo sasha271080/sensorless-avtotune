@@ -2749,17 +2749,17 @@ static void speed_and_limits(uint32_t dt_us)
      Порог duty привязан к DL SP1 (15 %), а не к 3/4 PWM_MAX: иначе условие
      никогда не выполнится. */
   {
-    static uint32_t mdl_lost_us = 0;
-    uint32_t sp1_dl = (uint32_t)((PWM_MAX * SP1_DUTY_LIM_PCT) / 100);
-    if (spd_src == 1u && !ol_mode && !tq_mode && mc_inverter_on && !soft_start &&
-        mc_duty > (sp1_dl * 8u) / 10u &&
-        mc_rpm_meas < 50 &&
-        mc_i_meas > (int32_t)(current_limit * 3 / 4))
-    {
-      if (mdl_lost_us == 0) mdl_lost_us = now;
-      else if ((now - mdl_lost_us) > 2000000u) trip_set(TRIP_ISENS);
-    }
-    else mdl_lost_us = 0;
+      static uint32_t mdl_lost_ms = 0;
+      uint32_t sp1_dl = (uint32_t)((PWM_MAX * SP1_DUTY_LIM_PCT) / 100);
+      if (spd_src == 1u && !ol_mode && !tq_mode && mc_inverter_on && !soft_start &&
+          mc_duty > (sp1_dl * 8u) / 10u &&
+          mc_rpm_meas < 50 &&
+          mc_i_meas > (int32_t)(current_limit * 3 / 4))
+      {
+        if (mdl_lost_ms == 0) mdl_lost_ms = now;
+        else if ((now - mdl_lost_ms) > 2000u) trip_set(TRIP_ISENS);
+      }
+      else mdl_lost_ms = 0;
   }
 
   /* --- Достоверность датчика тока ------------------------------------------
