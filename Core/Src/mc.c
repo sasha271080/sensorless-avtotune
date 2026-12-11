@@ -30,7 +30,7 @@
 #include <stdint.h>
 
 /* Версия MCU для телеметрии: отличает сборки при разборе логов. */
-#define MCU_FW "0f80d2f-diag2"
+#define MCU_FW "fd0b3c4-retry1"
 
 extern ADC_HandleTypeDef hadc1;
 extern TIM_HandleTypeDef htim1;
@@ -1351,6 +1351,16 @@ static void gains_update(int32_t rpm)
 #define SP1_STALL_VETO_DV     15      /* |umv| выше 1.5 В — вал точно крутится */
 #define SP1_STALL_US          400000u /* выдержка противоречия, мкс */
 
+/* --- SP1: одна попытка восстановления после «тихого» стола ------------
+   Пока попытка активна, модель удерживается в нуле, подхват не режется
+   по mc_rpm_meas>=250, ток ограничен 3/8 предела. Одна попытка на событие;
+   при неудаче — TRIP_STALL и ручной RS. */
+#define SP1_RETRY_I_NUM       3
+#define SP1_RETRY_I_DEN       8
+#define SP1_RETRY_HOLD_US     400000u  /* держим ток после выхода на уровень */
+#define SP1_RETRY_MAX_US      1200000u /* максимум на набор тока */
+#define SP1_RETRY_MOTION_N    3u       /* отсчётов движения для успеха */
+
 /* Ошибка контура скорости ПОСЛЕ мёртвой зоны. Вынесено отдельно, чтобы сброс
    памяти контура (смена источника SP) инициализировал историю D этой же
    величиной: при обнулении в ноль фильтр D на первом такте выдаёт скачок
@@ -1509,6 +1519,15 @@ static volatile uint16_t sp1_stall_block = 0u;
 static volatile uint32_t sp1_stall_ms    = 0u;
 static volatile uint32_t sp1_stall_hits  = 0u;
 static uint32_t          sp1_stall_us    = 0u;
+
+/* Одна попытка восстановления SP1: 0 — нет, 1 — активна, 2 — неудача. */
+enum { SP1_RETRY_IDLE = 0, SP1_RETRY_ACTIVE = 1, SP1_RETRY_FAILED = 2 };
+static uint8_t  sp1_retry_state       = SP1_RETRY_IDLE;
+static uint8_t  sp1_retry_attempts    = 0u;
+static uint8_t  sp1_retry_current_ok  = 0u;
+static uint8_t  sp1_retry_motion_cnt  = 0u;
+static uint32_t sp1_retry_start_us    = 0u;
+static uint32_t sp1_retry_current_us  = 0u;
 static int32_t sp_ff       = 0;   /* последняя добавка прямой связи             */
 
 /* Медленное среднее тока для прямой связи. Живёт в файловой области, а не
@@ -2092,6 +2111,14 @@ void mc_trip_reset(void)
   uint8_t had_trip = (mc_trip != TRIP_NONE) ? 1u : 0u;
 
   mc_trip = TRIP_NONE;
+  /* SP1: неудачная попытка восстановления снимается вместе с RS. */
+  sp1_retry_state      = SP1_RETRY_IDLE;
+  sp1_retry_attempts   = 0u;
+  sp1_retry_current_ok = 0u;
+  sp1_retry_motion_cnt = 0u;
+  sp1_stall_cond       = 0u;
+  sp1_stall_ms         = 0u;
+  sp1_stall_us         = 0u;
   thermal_integral = 0;
   oc_frames    = 0;
   peak_frames  = 0;   /* иначе недобитый счётчик сработает сразу */
@@ -2929,6 +2956,13 @@ static void speed_and_limits(uint32_t dt_us)
     sp1_stall_cond  = 0u;
     sp1_stall_ms    = 0u;
     sp1_stall_us    = 0u;
+    if (sp1_retry_state == SP1_RETRY_ACTIVE)
+    {
+      sp1_retry_state      = SP1_RETRY_IDLE;
+      sp1_retry_attempts   = 0u;
+      sp1_retry_current_ok = 0u;
+      sp1_retry_motion_cnt = 0u;
+    }
   }
   else
   {
@@ -2938,46 +2972,129 @@ static void speed_and_limits(uint32_t dt_us)
     uint8_t enc_stall  = (enc_ring_cnt >= 2u && enc_abs < SP1_STALL_ENC_RPM) ? 1u : 0u;
     uint8_t emf_stall  = (mc_u_ok && u_abs < SP1_STALL_EMF_DV) ? 1u : 0u;
     uint8_t emf_moving = (u_abs > SP1_STALL_VETO_DV) ? 1u : 0u;
+    uint8_t cancel = (!mc_inverter_on || ol_mode || tq_mode ||
+                      mc_pot_raw < 50u || mc_trip != TRIP_NONE) ? 1u : 0u;
     uint16_t blk = 0u;
     uint32_t now_us;
+    int32_t kick_i = (int32_t)((current_limit * SP1_RETRY_I_NUM) / SP1_RETRY_I_DEN);
 
-    /* Битовая маска невыполненных гейтов — уходит в телеметрию.
-       0 — все условия выполнены; см. SP1-STALL-FIX.md. */
-    if (!mc_inverter_on)                                     blk |= (1u << 1);
-    if (ol_mode)                                             blk |= (1u << 2);
-    if (tq_mode)                                             blk |= (1u << 3);
-    if (soft_start < (uint32_t)PWM_MAX)                      blk |= (1u << 4);
-    if (mc_rpm_set < (int32_t)MC_SP1_MIN_RPM)                blk |= (1u << 5);
-    if (mc_rpm_meas <= SP1_STALL_HI_RPM)                     blk |= (1u << 6);
-    if (mc_duty >= (uint32_t)SP1_STALL_DUTY)                 blk |= (1u << 7);
-    if (i_abs >= (int32_t)SP1_STALL_I_CNT)                   blk |= (1u << 8);
-    if (!(enc_stall || emf_stall))                           blk |= (1u << 9);
-    if (emf_moving)                                          blk |= (1u << 10);
+    if (cancel && sp1_retry_state == SP1_RETRY_ACTIVE)
+    {
+      sp1_retry_state      = SP1_RETRY_IDLE;
+      sp1_retry_attempts   = 0u;
+      sp1_retry_current_ok = 0u;
+      sp1_retry_motion_cnt = 0u;
+    }
 
-    sp1_stall_block = blk;
-    sp1_stall_cond  = (blk == 0u) ? 1u : 0u;
-
-    if (blk == 0u)
+    if (sp1_retry_state == SP1_RETRY_FAILED)
+    {
+      /* Ждём RS: попытка уже была, выход заперт аварией. */
+      sp1_stall_cond = 0u;
+      sp1_stall_ms   = 0u;
+    }
+    else if (sp1_retry_state == SP1_RETRY_ACTIVE)
     {
       now_us = mc_us();
-      if (sp1_stall_us == 0u) sp1_stall_us = now_us;
-      sp1_stall_ms = (now_us - sp1_stall_us) / 1000u;
-      if ((now_us - sp1_stall_us) > SP1_STALL_US)
+
+      /* Пока идёт попытка, модель не должна снова «увидеть» обороты. */
+      mc_rpm_est  = 0;
+      rpm_filt_fx = 0;
+      mc_rpm_meas = 0;
+
+      sp1_stall_block = 0u;
+      sp1_stall_cond  = 1u;
+      if (!sp1_retry_current_ok && i_abs > (kick_i * 2 / 3))
       {
-        mc_rpm_est    = 0;
-        rpm_filt_fx   = 0;
-        mc_rpm_meas   = 0;
-        sp_kick_reset = 1u;
-        sp1_stall_hits++;
-        sp1_stall_us  = 0u;
-        sp1_stall_ms  = 0u;
-        sp1_stall_cond = 0u;
+        sp1_retry_current_ok = 1u;
+        sp1_retry_current_us = now_us;
+      }
+      sp1_stall_ms = (sp1_retry_current_ok ?
+                      (now_us - sp1_retry_current_us) :
+                      (now_us - sp1_retry_start_us)) / 1000u;
+
+      /* Успех — только по энкодеру: во время подачи тока umv — это ШИМ,
+         а не ЭДС. */
+      if (sp1_retry_current_ok && enc_abs > SP1_STALL_ENC_RPM)
+      {
+        if (++sp1_retry_motion_cnt >= SP1_RETRY_MOTION_N)
+        {
+          sp1_retry_state      = SP1_RETRY_IDLE;
+          sp1_retry_attempts   = 0u;
+          sp1_retry_current_ok = 0u;
+          sp1_retry_motion_cnt = 0u;
+          sp1_stall_cond       = 0u;
+          sp1_stall_ms         = 0u;
+          sp1_stall_us         = 0u;
+        }
+      }
+      else
+      {
+        sp1_retry_motion_cnt = 0u;
+      }
+
+      if (sp1_retry_state == SP1_RETRY_ACTIVE)
+      {
+        if (sp1_retry_current_ok &&
+            (now_us - sp1_retry_current_us) > SP1_RETRY_HOLD_US)
+        {
+          trip_set(TRIP_STALL);
+          sp1_retry_state = SP1_RETRY_FAILED;
+          sp1_stall_cond  = 0u;
+          sp1_stall_ms    = 0u;
+        }
+        else if (!sp1_retry_current_ok &&
+                 (now_us - sp1_retry_start_us) > SP1_RETRY_MAX_US)
+        {
+          trip_set(TRIP_STALL);
+          sp1_retry_state = SP1_RETRY_FAILED;
+          sp1_stall_cond  = 0u;
+          sp1_stall_ms    = 0u;
+        }
       }
     }
     else
     {
-      sp1_stall_us = 0u;
-      sp1_stall_ms = 0u;
+      /* IDLE: обычный детектор, затем одна попытка восстановления. */
+      if (!mc_inverter_on)                                     blk |= (1u << 1);
+      if (ol_mode)                                             blk |= (1u << 2);
+      if (tq_mode)                                             blk |= (1u << 3);
+      if (soft_start < (uint32_t)PWM_MAX)                      blk |= (1u << 4);
+      if (mc_rpm_set < (int32_t)MC_SP1_MIN_RPM)                blk |= (1u << 5);
+      if (mc_rpm_meas <= SP1_STALL_HI_RPM)                     blk |= (1u << 6);
+      if (mc_duty >= (uint32_t)SP1_STALL_DUTY)                 blk |= (1u << 7);
+      if (i_abs >= (int32_t)SP1_STALL_I_CNT)                   blk |= (1u << 8);
+      /* Для автоповтора нужны ОБА признака: энкодер и ЭДС. */
+      if (!(enc_stall && emf_stall))                           blk |= (1u << 9);
+      if (emf_moving)                                          blk |= (1u << 10);
+
+      sp1_stall_block = blk;
+      sp1_stall_cond  = (blk == 0u) ? 1u : 0u;
+
+      if (!cancel && blk == 0u)
+      {
+        now_us = mc_us();
+        if (sp1_stall_us == 0u) sp1_stall_us = now_us;
+        sp1_stall_ms = (now_us - sp1_stall_us) / 1000u;
+        if ((now_us - sp1_stall_us) > SP1_STALL_US &&
+            sp1_retry_attempts == 0u)
+        {
+          sp1_retry_state      = SP1_RETRY_ACTIVE;
+          sp1_retry_attempts   = 1u;
+          sp1_retry_current_ok = 0u;
+          sp1_retry_motion_cnt = 0u;
+          sp1_retry_start_us   = now_us;
+          sp1_retry_current_us = 0u;
+          sp_kick_reset        = 1u;
+          sp1_stall_hits++;
+          sp1_stall_us         = 0u;
+          sp1_stall_ms         = 0u;
+        }
+      }
+      else
+      {
+        sp1_stall_us = 0u;
+        sp1_stall_ms = 0u;
+      }
     }
   }
 
@@ -4867,7 +4984,8 @@ void mc_task(void)
         {
           int32_t kick_i = (i_max * (int32_t)SP1_KICK_NUM) /
                            (int32_t)SP1_KICK_DEN;
-          if (mc_rpm_meas >= SP1_KICK_RPM)
+          if (sp1_retry_state != SP1_RETRY_ACTIVE &&
+              mc_rpm_meas >= SP1_KICK_RPM)
           {
             kick_us = 0u;
             kick_hold = 0u;
@@ -4876,9 +4994,16 @@ void mc_task(void)
           {
             if (kick_us == 0u) kick_us = mc_us();
             kick_hold = ((mc_us() - kick_us) <= (SP1_KICK_MS * 1000u)) ? 1u : 0u;
-            if (kick_hold)
+            if (sp1_retry_state == SP1_RETRY_ACTIVE || kick_hold)
             {
-              if (sp_want < kick_i)
+              if (sp1_retry_state == SP1_RETRY_ACTIVE)
+              {
+                /* Одна попытка: ровно ограниченный ток, без права
+                   обычному порогу 250 об/мин отменить запрос. */
+                sp_want     = kick_i;
+                sp_want_pid = kick_i;
+              }
+              else if (sp_want < kick_i)
               {
                 sp_want     = kick_i;
                 sp_want_pid = kick_i;
@@ -4891,6 +5016,16 @@ void mc_task(void)
         }
       }
 #endif
+
+      /* SP1 retry: ровно ограниченный ток, независимо от выхода ПИД. */
+      if (sp1_retry_state == SP1_RETRY_ACTIVE)
+      {
+        int32_t retry_i = (i_max * (int32_t)SP1_RETRY_I_NUM) /
+                          (int32_t)SP1_RETRY_I_DEN;
+        sp_want        = retry_i;
+        sp_want_pid    = retry_i;
+        sp_integral_fx = 0;
+      }
 
       int32_t dslew = sp_want - i_ref_slew;
       /* В бездатчиковом режиме уставку ведём втрое медленнее: быстрые

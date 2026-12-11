@@ -4,6 +4,8 @@
 Код: коммит `fd0b3c4`, `mfw = 0f80d2f-diag2`; ESP-панель `2.61-sens`, `FRAME_MAX 1400`.
 Дата: 11.12.2026.
 
+> **Реализовано (retry v1):** одна попытка, 0.9 А, hold 400 мс после выхода тока, успех по энкодеру, неудача — `TRIP_STALL=12`; `mfw=fd0b3c4-retry1`, панель `2.62-sens`. См. [`SP1-STALL-FIX.md`](https://github.com/sasha271080/sensorless-avtotune/blob/main/docs/SP1-STALL-FIX.md). Вопрос оставлен как история для проверки Copilot.
+
 ## Короткая рамка для Copilot
 
 > Репозиторий: https://github.com/sasha271080/sensorless-avtotune (main, код `fd0b3c4`, `mfw=0f80d2f-diag2`).
