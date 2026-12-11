@@ -2459,7 +2459,7 @@ static void speed_and_limits(uint32_t dt_us)
         __enable_irq();
         int32_t w   = mc_rpm_est;
         int32_t lim = w / 4 + 100;      /* выбег плавный: скачок — это импульс */
-        if (rpm_enc != 0 && ecnt >= 2u &&
+        if (spd_src != 1u && rpm_enc != 0 && ecnt >= 2u &&
             rpm_enc - w <= lim && w - rpm_enc <= lim)
           mc_rpm_est = rpm_enc;
         else
@@ -2472,9 +2472,14 @@ static void speed_and_limits(uint32_t dt_us)
       if (mc_rpm_est < 0) mc_rpm_est = 0;
     }
   }
-  /* --- Q3: кросс-проверка модели. Эталон — энкодер всегда, когда жив
-     (с 100 об/мин); коррекция мягкая, не заморозка; флаг model_bad
+  /* --- Q3: кросс-проверка модели. Только SP2 (гибрид): в SP1 энкодер
+     не должен влиять на модель вообще. Коррекция мягкая, флаг model_bad
      виден в телеметрии. ------------------------------------------------ */
+  if (spd_src != 2u)
+  {
+    eq_override = 0u;
+  }
+  else
   {
     static uint16_t eq_bad = 0u;
     static uint8_t  model_bad = 0u;
@@ -2505,9 +2510,9 @@ static void speed_and_limits(uint32_t dt_us)
     }
     eq_override = model_bad;
   }
-  /* --- Источник скорости: единый выбор с гистерезисом -------------------
-     SP1 ниже 500 при живом энкодере — энкодер (модель там слепа);
-     SP2 — 500/450; модель неправдоподобна при живом энкодере — энкодер. */
+  /* --- Источник скорости: SP1 — чистая модель, SP2 — гибрид ------------
+     SP1: энкодер в контуре не участвует; SP2: 500/450 и проверка
+     правдоподобности модели. */
   static int32_t rpm_enc_fx = 0;
   static uint8_t src_prev = 0u;
   static uint8_t src2     = 0u;
@@ -2516,10 +2521,10 @@ static void speed_and_limits(uint32_t dt_us)
   {
     int32_t ea = (rpm_enc < 0) ? -rpm_enc : rpm_enc;
     if (spd_src == 1u)
-      /* Включая ea==0: на стоянке модель не наблюдаема, и при пуске
-         оценка «уплывала» за уставкой, ток не подавался. Пока энкодер
-         жив, стартуем по нему; выше 500 — модель. */
-      src = (ea < 500) ? 0u : 1u;
+      /* SP1 — ЧИСТАЯ модель: энкодер в контуре не участвует ни на каких
+         оборотах. Низы могут дёргаться — это цена бездатчикового режима;
+         для пуска/низов есть SP2 (гибрид). */
+      src = 1u;
     else if (spd_src == 2u)
     {
       if      (ea > 500)              src2 = 1u;
@@ -2527,7 +2532,9 @@ static void speed_and_limits(uint32_t dt_us)
       if (ea == 0 && mc_i_meas > 400) src2 = 1u;
       src = src2;
     }
-    if (src == 1u && ea > 150 && mc_rpm_est < (ea * 7) / 10) src = 0u;
+    /* Гейт правдоподобности — только для SP2: в SP1 энкодера нет. */
+    if (spd_src == 2u && src == 1u && ea > 150 &&
+        mc_rpm_est < (ea * 7) / 10) src = 0u;
   }
   if (src != src_prev) mc_speed_ref_reset();
   src_prev = src;
@@ -4051,7 +4058,7 @@ static int32_t est_rpm(int32_t u, int32_t i_cnt)
      отсчёта. После коррекции счётчик тоже обнуляется. */
   /* MF1 морозит est_scale и в SP0: в SP0 модель не управляет, а адаптация
      на разгонах/набросах уводила ksc к 1.041–1.045. */
-  if (!mc_model_freeze_scale)
+  if (!mc_model_freeze_scale && spd_src != 1u)
   {
     static uint16_t est_stable_cnt = 0;
     static int32_t  est_win_min = 0, est_win_max = 0;
