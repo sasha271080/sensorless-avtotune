@@ -4,7 +4,7 @@
 Код с детектором: коммит [`2eeab59`](https://github.com/sasha271080/sensorless-avtotune/commit/2eeab59).
 Дата: 11.12.2026.
 
-> **Обновление:** диагностика уже добавлена — `mfw` (`2eeab59-diag1`), `stall`, `stblk`, `stms`, `sthits`, `soft`, `ecnt`, `sps`; см. [`SP1-STALL-FIX.md`](https://github.com/sasha271080/sensorless-avtotune/blob/main/docs/SP1-STALL-FIX.md). В новом логе сначала проверь `mfw` и `stblk`; если `mfw` нет — старая прошивка.
+> **Обновление:** диагностика добавлена — `mfw` (`0f80d2f-diag2`), `stall`, `stblk`, `stms`, `sthits`, `soft`, `ecnt`, `sps`; см. [`SP1-STALL-FIX.md`](https://github.com/sasha271080/sensorless-avtotune/blob/main/docs/SP1-STALL-FIX.md). По логу 05-27-51 найдено: `soft=900`, `stblk=16` — гейт `if (soft_start)` был вечно истинным, потому что `soft_start` — рампа 0…900. Исправлено на `soft_start < PWM_MAX`; ожидается `stall=1` при стоянке.
 
 ## Короткая рамка для Copilot
 
@@ -65,7 +65,8 @@
 ## 5. Записи и документы
 
 - Логи:
-  - [04-08-53](https://github.com/sasha271080/sensorless-avtotune/blob/main/docs/logs/2026-12-11/telemetry-2026-12-11-04-08-53.csv) — последний тест;
+  - [05-27-51](https://github.com/sasha271080/sensorless-avtotune/blob/main/docs/logs/2026-12-11/telemetry-2026-12-11-05-27-51.csv) — диагностика: `soft=900`, `stblk=16`, причина найдена;
+  - [04-08-53](https://github.com/sasha271080/sensorless-avtotune/blob/main/docs/logs/2026-12-11/telemetry-2026-12-11-04-08-53.csv) — предыдущий тест;
   - [03-39-25](https://github.com/sasha271080/sensorless-avtotune/blob/main/docs/logs/2026-12-11/telemetry-2026-12-11-03-39-25.csv) — исходный «тихий» стол;
   - [03-28-49](https://github.com/sasha271080/sensorless-avtotune/blob/main/docs/logs/2026-12-11/telemetry-2026-12-11-03-28-49.csv) — отдельный случай `pot=0`;
   - [03-12-13](https://github.com/sasha271080/sensorless-avtotune/blob/main/docs/logs/2026-12-11/telemetry-2026-12-11-03-12-13.csv) — настройка `CL2002`.

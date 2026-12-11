@@ -30,7 +30,7 @@
 #include <stdint.h>
 
 /* Версия MCU для телеметрии: отличает сборки при разборе логов. */
-#define MCU_FW "2eeab59-diag1"
+#define MCU_FW "0f80d2f-diag2"
 
 extern ADC_HandleTypeDef hadc1;
 extern TIM_HandleTypeDef htim1;
@@ -2946,7 +2946,7 @@ static void speed_and_limits(uint32_t dt_us)
     if (!mc_inverter_on)                                     blk |= (1u << 1);
     if (ol_mode)                                             blk |= (1u << 2);
     if (tq_mode)                                             blk |= (1u << 3);
-    if (soft_start)                                          blk |= (1u << 4);
+    if (soft_start < (uint32_t)PWM_MAX)                      blk |= (1u << 4);
     if (mc_rpm_set < (int32_t)MC_SP1_MIN_RPM)                blk |= (1u << 5);
     if (mc_rpm_meas <= SP1_STALL_HI_RPM)                     blk |= (1u << 6);
     if (mc_duty >= (uint32_t)SP1_STALL_DUTY)                 blk |= (1u << 7);
