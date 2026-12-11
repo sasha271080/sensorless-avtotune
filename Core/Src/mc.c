@@ -30,7 +30,7 @@
 #include <stdint.h>
 
 /* Версия MCU для телеметрии: отличает сборки при разборе логов. */
-#define MCU_FW "b049241-retry2"
+#define MCU_FW "30c84c5-retry3"
 
 extern ADC_HandleTypeDef hadc1;
 extern TIM_HandleTypeDef htim1;
@@ -1359,7 +1359,7 @@ static void gains_update(int32_t rpm)
    при неудаче — TRIP_STALL и ручной RS. */
 #define SP1_RETRY_I_NUM       3
 #define SP1_RETRY_I_DEN       8
-#define SP1_RETRY_HOLD_US     400000u  /* держим ток после выхода на уровень */
+#define SP1_RETRY_HOLD_US     800000u  /* держим ток после выхода на уровень */
 #define SP1_RETRY_MAX_US      1200000u /* максимум на набор тока */
 #define SP1_RETRY_MIN_RPM     60       /* ниже — это ещё не устойчивый пуск */
 #define SP1_RETRY_MOTION_US   150000u  /* столько держать движение для успеха */
