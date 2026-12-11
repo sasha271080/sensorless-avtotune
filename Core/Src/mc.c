@@ -583,8 +583,8 @@ volatile uint32_t derr_filt_shift = 2;    /* FD — сдвиг фильтра D-
 volatile uint32_t speed_loop_div = 2;      /* SL — делитель контура скорости (рабочая точка 03.12.2026) */
 volatile uint8_t  pid_ripple = 1;
 volatile uint8_t  torque_limit = 1;
-volatile uint8_t  thermal_enable = 0;
-volatile uint8_t  max_enable = 0;
+volatile uint8_t  thermal_enable = 1;   /* I²t — включён по умолчанию */
+volatile uint8_t  max_enable     = 1;   /* быстрый пик — включён по умолчанию */
 volatile uint8_t  hw_enable = 1;   /* HW — аппаратная защита BKIN разрешена */
 volatile uint32_t arm_delay_ms = 3000;   /* AD — авторазблокировка после старта */
 static uint8_t   arm_auto_done = 0;
@@ -820,6 +820,7 @@ static uint32_t cfg_legacy_size(const Cfg_t *c)
    обращение к ней — HardFault. Размер flash читается из системного
    регистра 0x1FFFF7E0 (в килобайтах). */
 static uint8_t flash_ok = 0u;
+static uint8_t cfg_mode_valid = 0u;   /* в конфиге есть режим/UO (метка) */
 
 void mc_cfg_save(void)
 {
@@ -871,6 +872,9 @@ void mc_cfg_save(void)
     uint32_t ucal_magic = (u_cal_zero && u_cal_gain) ? 0x4C414355u : 0u;
     memcpy(&cfg.disp_reserved[1][0], &ucal_magic, 4);
   }
+  cfg.disp_reserved[2][0] = spd_src;          /* 0/1/2 — режим */
+  cfg.disp_reserved[2][1] = mc_u_force_calc;  /* UO */
+  cfg.disp_reserved[2][2] = 0xA5u;            /* метка валидности */
   cfg.crc = cfg_crc(&cfg);
 
   FLASH_EraseInitTypeDef f = {0};
@@ -979,6 +983,15 @@ static void cfg_load(void)
       u_cal_zero = 1u;
       u_cal_gain = 1u;
     }
+  }
+
+  /* Режим источника и UO — в резервных слотах с меткой. Старые записи
+     метки не имеют: для них ниже сработают дефолты SP1/230/UO1. */
+  if (c->disp_reserved[2][2] == 0xA5u)
+  {
+    cfg_mode_valid = 1u;
+    if (c->disp_reserved[2][0] <= 2u) spd_src = c->disp_reserved[2][0];
+    if (c->disp_reserved[2][1] <= 1u) mc_u_force_calc = c->disp_reserved[2][1];
   }
 
   /* Раскладку дисплея НЕ читаем из Flash: она живёт в прошивке.
@@ -1318,7 +1331,7 @@ static void gains_update(int32_t rpm)
 #define SP1_KICK_RPM   250      /* выше — модель наблюдаема, подхват снят */
 #define SP1_KICK_NUM   3        /* ток подхвата = i_max*3/8 */
 #define SP1_KICK_DEN   8
-#define SP1_DUTY_LIM_PCT 25     /* страховка от разноса в SP1, % */
+#define SP1_DUTY_LIM_PCT 15     /* страховка от разноса в SP1, % */
 
 /* Ошибка контура скорости ПОСЛЕ мёртвой зоны. Вынесено отдельно, чтобы сброс
    памяти контура (смена источника SP) инициализировал историю D этой же
@@ -1470,6 +1483,7 @@ static int32_t i_ref_slew = 0;
    Обнуляется в control_reset(). */
 static int32_t sp_want = 0;
 static int32_t sp_want_pid = 0;   /* выход ПИД до прямой связи — для телеметрии */
+static volatile uint8_t sp_kick_reset = 0u;  /* останов по ручке: сбросить подхват */
 static int32_t sp_ff       = 0;   /* последняя добавка прямой связи             */
 
 /* Медленное среднее тока для прямой связи. Живёт в файловой области, а не
@@ -2725,6 +2739,27 @@ static void speed_and_limits(uint32_t dt_us)
       else { stuck_us = 0; rpm_prev = mc_rpm_enc; }
     }
     else { stuck_us = 0; rpm_prev = mc_rpm_enc; }
+  }
+
+  /* --- SP1: потеря наблюдаемости модели ---------------------------------
+     Модель ослепла (west≈0), контур держит скважность у потолка SP1 и ток
+     у предела — при этом вал может вращаться. OVERSPEED в SP1 смотрит на
+     модель и такое не поймает. Энкодер здесь только индикатор, в контур
+     не входит; при его отсутствии всё равно лучше стоп, чем разнос.
+     Порог duty привязан к DL SP1 (15 %), а не к 3/4 PWM_MAX: иначе условие
+     никогда не выполнится. */
+  {
+    static uint32_t mdl_lost_us = 0;
+    uint32_t sp1_dl = (uint32_t)((PWM_MAX * SP1_DUTY_LIM_PCT) / 100);
+    if (spd_src == 1u && !ol_mode && !tq_mode && mc_inverter_on && !soft_start &&
+        mc_duty > (sp1_dl * 8u) / 10u &&
+        mc_rpm_meas < 50 &&
+        mc_i_meas > (int32_t)(current_limit * 3 / 4))
+    {
+      if (mdl_lost_us == 0) mdl_lost_us = now;
+      else if ((now - mdl_lost_us) > 2000000u) trip_set(TRIP_ISENS);
+    }
+    else mdl_lost_us = 0;
   }
 
   /* --- Достоверность датчика тока ------------------------------------------
@@ -4553,6 +4588,7 @@ void mc_task(void)
       {
         mc_duty = 0; pwm_apply(0);
         sp_integral_fx = 0; ci_integral_fx = 0;
+        sp_kick_reset = 1u;   /* повторный пуск должен снова получить подхват */
         continue;      /* не return: мы внутри цикла по блокам АЦП */
       }
     }
@@ -4726,10 +4762,11 @@ void mc_task(void)
       {
         static uint32_t kick_us   = 0u;
         static uint8_t  kick_hold = 0u;
-        if (!mc_inverter_on)
+        if (!mc_inverter_on || sp_kick_reset)
         {
           kick_us = 0u;
           kick_hold = 0u;
+          sp_kick_reset = 0u;
         }
         else
         {
@@ -4744,10 +4781,16 @@ void mc_task(void)
           {
             if (kick_us == 0u) kick_us = mc_us();
             kick_hold = ((mc_us() - kick_us) <= (SP1_KICK_MS * 1000u)) ? 1u : 0u;
-            if (kick_hold && sp_want < kick_i)
+            if (kick_hold)
             {
-              sp_want     = kick_i;
-              sp_want_pid = kick_i;
+              if (sp_want < kick_i)
+              {
+                sp_want     = kick_i;
+                sp_want_pid = kick_i;
+              }
+              /* Пока держим ток трогания, интегратор не наматываем:
+                 иначе после отпускания получим «бугор». */
+              sp_integral_fx = 0;
             }
           }
         }
@@ -4968,16 +5011,19 @@ void mc_init(void)
     cfg_load();
     model_cfg_load();
   }
-  /* --- Рабочая конфигурация этой прошивки -------------------------------
-     Модель снова считается от сетевого 230 В (как в исходной прошивке),
-     датчик напряжения в модель не входит (остаётся диагностикой). Режим
-     по умолчанию — модель (SP1); ниже 500 об/мин источник всё равно
-     энкодер (см. speed_and_limits). Команды после прошивки не нужны:
-     UV и режим принудительно выставляются здесь, конфиг во Flash остаётся
-     для остальных настроек. */
-  line_voltage     = 230u;
-  spd_src          = 1u;
-  mc_u_force_calc  = 1u;
+  /* --- Рабочая конфигурация ---------------------------------------------
+     Если в конфиге ещё нет новых полей режима (старая запись), один раз
+     ставим дефолты SP1/230/UO1 и защитные TE/ME, затем сохраняем. Дальше
+     SP0/SP1/SP2, UV и UO живут в конфиге и переживают перезагрузку. */
+  if (!cfg_mode_valid)
+  {
+    line_voltage     = 230u;
+    spd_src          = 1u;
+    mc_u_force_calc  = 1u;
+    thermal_enable   = 1u;
+    max_enable       = 1u;
+    if (flash_ok) mc_cfg_save_req = 1u;   /* миграция один раз */
+  }
   calx_load();      /* калиброванная модель, если сохранена и валидна */
 
   /* TIM2 — счётчик 1 МГц с прерыванием переполнения (расширение до 32 бит) */
