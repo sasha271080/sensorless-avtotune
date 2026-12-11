@@ -29,6 +29,9 @@
 #include <math.h>
 #include <stdint.h>
 
+/* Версия MCU для телеметрии: отличает сборки при разборе логов. */
+#define MCU_FW "2eeab59-diag1"
+
 extern ADC_HandleTypeDef hadc1;
 extern TIM_HandleTypeDef htim1;
 
@@ -1499,6 +1502,13 @@ static int32_t i_ref_slew = 0;
 static int32_t sp_want = 0;
 static int32_t sp_want_pid = 0;   /* выход ПИД до прямой связи — для телеметрии */
 static volatile uint8_t sp_kick_reset = 0u;  /* останов по ручке: сбросить подхват */
+
+/* Диагностика SP1-детектора «тихого» стола — только наблюдение. */
+static volatile uint8_t  sp1_stall_cond  = 0u;
+static volatile uint16_t sp1_stall_block = 0u;
+static volatile uint32_t sp1_stall_ms    = 0u;
+static volatile uint32_t sp1_stall_hits  = 0u;
+static uint32_t          sp1_stall_us    = 0u;
 static int32_t sp_ff       = 0;   /* последняя добавка прямой связи             */
 
 /* Медленное среднее тока для прямой связи. Живёт в файловой области, а не
@@ -2912,40 +2922,64 @@ static void speed_and_limits(uint32_t dt_us)
      Сбрасываем устаревшую оценку и фильтр, взводим подхват: контур
      увидит ошибку и снова подаст ток. Если вал заклинен — ток потечёт,
      сработают I²t/OC. SP0/SP2 не затрагиваются. */
-  static uint32_t sp1_stall_us = 0u;
-  if (spd_src == 1u)
+  if (spd_src != 1u)
+  {
+    /* Бит 0 — детектор выключен: не SP1. */
+    sp1_stall_block = (1u << 0);
+    sp1_stall_cond  = 0u;
+    sp1_stall_ms    = 0u;
+    sp1_stall_us    = 0u;
+  }
+  else
   {
     int32_t enc_abs = (mc_rpm_enc < 0) ? -mc_rpm_enc : mc_rpm_enc;
+    int32_t i_abs   = (mc_i_meas  < 0) ? -mc_i_meas  : mc_i_meas;
     int32_t u_abs   = (mc_u_dv    < 0) ? -mc_u_dv    : mc_u_dv;
     uint8_t enc_stall  = (enc_ring_cnt >= 2u && enc_abs < SP1_STALL_ENC_RPM) ? 1u : 0u;
     uint8_t emf_stall  = (mc_u_ok && u_abs < SP1_STALL_EMF_DV) ? 1u : 0u;
     uint8_t emf_moving = (u_abs > SP1_STALL_VETO_DV) ? 1u : 0u;
-    uint8_t stuck = 0u;
+    uint16_t blk = 0u;
+    uint32_t now_us;
 
-    if (mc_inverter_on && !ol_mode && !tq_mode && !soft_start &&
-        mc_rpm_set >= (int32_t)MC_SP1_MIN_RPM &&
-        mc_rpm_meas > SP1_STALL_HI_RPM &&
-        mc_duty < (uint32_t)SP1_STALL_DUTY &&
-        mc_i_meas < (int32_t)SP1_STALL_I_CNT &&
-        mc_i_meas > -(int32_t)SP1_STALL_I_CNT &&
-        (enc_stall || emf_stall) && !emf_moving)
-      stuck = 1u;
+    /* Битовая маска невыполненных гейтов — уходит в телеметрию.
+       0 — все условия выполнены; см. SP1-STALL-FIX.md. */
+    if (!mc_inverter_on)                                     blk |= (1u << 1);
+    if (ol_mode)                                             blk |= (1u << 2);
+    if (tq_mode)                                             blk |= (1u << 3);
+    if (soft_start)                                          blk |= (1u << 4);
+    if (mc_rpm_set < (int32_t)MC_SP1_MIN_RPM)                blk |= (1u << 5);
+    if (mc_rpm_meas <= SP1_STALL_HI_RPM)                     blk |= (1u << 6);
+    if (mc_duty >= (uint32_t)SP1_STALL_DUTY)                 blk |= (1u << 7);
+    if (i_abs >= (int32_t)SP1_STALL_I_CNT)                   blk |= (1u << 8);
+    if (!(enc_stall || emf_stall))                           blk |= (1u << 9);
+    if (emf_moving)                                          blk |= (1u << 10);
 
-    if (stuck)
+    sp1_stall_block = blk;
+    sp1_stall_cond  = (blk == 0u) ? 1u : 0u;
+
+    if (blk == 0u)
     {
-      if (sp1_stall_us == 0u) sp1_stall_us = mc_us();
-      else if ((mc_us() - sp1_stall_us) > SP1_STALL_US)
+      now_us = mc_us();
+      if (sp1_stall_us == 0u) sp1_stall_us = now_us;
+      sp1_stall_ms = (now_us - sp1_stall_us) / 1000u;
+      if ((now_us - sp1_stall_us) > SP1_STALL_US)
       {
         mc_rpm_est    = 0;
         rpm_filt_fx   = 0;
         mc_rpm_meas   = 0;
         sp_kick_reset = 1u;
+        sp1_stall_hits++;
         sp1_stall_us  = 0u;
+        sp1_stall_ms  = 0u;
+        sp1_stall_cond = 0u;
       }
     }
-    else sp1_stall_us = 0u;
+    else
+    {
+      sp1_stall_us = 0u;
+      sp1_stall_ms = 0u;
+    }
   }
-  else sp1_stall_us = 0u;
 
   /* Автомат бездатчикового пуска: на такте контура, после обновления
      измерений и уставки. При MC_SL_START_ENABLE 0 функция пустая. */
@@ -4299,6 +4333,7 @@ static void telemetry(void)
       "\"nc\":%u,\"nt\":%lu,\"nm\":%lu,"
       "\"tg\":%ld,\"rmp\":%ld,\"rs\":%u,\"rn\":%u,\"ht\":%u,"
       "\"uav\":%lu,\"iav\":%lu,\"wav\":%lu,\"west\":%ld,\"ksc\":%lu,\"sp\":%u,\"sps\":%u,\"st\":%u,"
+      "\"soft\":%lu,\"ecnt\":%u,\"mfw\":\"%s\",\"stall\":%u,\"stblk\":%u,\"stms\":%lu,\"sthits\":%lu,"
       "\"swant\":%ld,\"sint\":%ld,\"wp\":%ld,\"ff\":%ld,\"sstk\":%lu,"
       "\"cal\":%u,\"cali\":%lu,\"calpt\":%u,\"calpass\":%u,\"calwhy\":%u,\"sok\":%u,"
       "\"kl\":\"%s;%s\"}\r\n",
@@ -4345,6 +4380,9 @@ static void telemetry(void)
       (long)rpm_target, (long)rpm_ramp, (unsigned)rst_src, (unsigned)rst_cnt, (unsigned)hw_cnt,
       (unsigned long)cal_u, (unsigned long)cal_i, (unsigned long)cal_w, (long)west,
       (unsigned long)(est_scale * 1000.0f), (unsigned)spd_act, (unsigned)spd_src, (unsigned)cal_st,
+      (unsigned long)soft_start, (unsigned)enc_ring_cnt, MCU_FW,
+      (unsigned)sp1_stall_cond, (unsigned)sp1_stall_block,
+      (unsigned long)sp1_stall_ms, (unsigned long)sp1_stall_hits,
       (long)sp_want, (long)sp_integral_fx,
       (long)sp_want_pid, (long)sp_ff, (unsigned long)stack_now,
       (unsigned)calx_state,

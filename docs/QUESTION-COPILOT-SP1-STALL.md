@@ -4,6 +4,8 @@
 Код с детектором: коммит [`2eeab59`](https://github.com/sasha271080/sensorless-avtotune/commit/2eeab59).
 Дата: 11.12.2026.
 
+> **Обновление:** диагностика уже добавлена — `mfw` (`2eeab59-diag1`), `stall`, `stblk`, `stms`, `sthits`, `soft`, `ecnt`, `sps`; см. [`SP1-STALL-FIX.md`](https://github.com/sasha271080/sensorless-avtotune/blob/main/docs/SP1-STALL-FIX.md). В новом логе сначала проверь `mfw` и `stblk`; если `mfw` нет — старая прошивка.
+
 ## Короткая рамка для Copilot
 
 > Репозиторий: https://github.com/sasha271080/sensorless-avtotune (main, код `2eeab59`).
