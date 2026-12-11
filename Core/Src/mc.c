@@ -30,7 +30,7 @@
 #include <stdint.h>
 
 /* Версия MCU для телеметрии: отличает сборки при разборе логов. */
-#define MCU_FW "fd0b3c4-retry1"
+#define MCU_FW "b049241-retry2"
 
 extern ADC_HandleTypeDef hadc1;
 extern TIM_HandleTypeDef htim1;
@@ -122,6 +122,7 @@ static volatile uint32_t enc_last_us = 0;
 static volatile uint8_t  enc_first   = 1;
 static volatile uint32_t enc_glitch  = 0;
 static volatile uint32_t enc_good    = 0;
+static volatile uint32_t enc_good_total = 0;   /* не сбрасывается раз в секунду */
 
 /* EW — целевое окно усреднения периода, мкс. Было жёстко 60000 с полом
    в 4 периода: на 60 об/мин это 67 мс задержки и просадка под нагрузкой,
@@ -160,6 +161,7 @@ static void enc_push_period(uint32_t d, uint32_t now)
   }
 
   enc_good++;
+  enc_good_total++;
   enc_last_us = now;
 
   /* Антизалипание нужно там, где период короткий и аномалия означает
@@ -1359,7 +1361,9 @@ static void gains_update(int32_t rpm)
 #define SP1_RETRY_I_DEN       8
 #define SP1_RETRY_HOLD_US     400000u  /* держим ток после выхода на уровень */
 #define SP1_RETRY_MAX_US      1200000u /* максимум на набор тока */
-#define SP1_RETRY_MOTION_N    3u       /* отсчётов движения для успеха */
+#define SP1_RETRY_MIN_RPM     60       /* ниже — это ещё не устойчивый пуск */
+#define SP1_RETRY_MOTION_US   150000u  /* столько держать движение для успеха */
+#define SP1_RETRY_MIN_EDGES   5u       /* свежих принятых периодов за окно */
 
 /* Ошибка контура скорости ПОСЛЕ мёртвой зоны. Вынесено отдельно, чтобы сброс
    памяти контура (смена источника SP) инициализировал историю D этой же
@@ -1525,9 +1529,12 @@ enum { SP1_RETRY_IDLE = 0, SP1_RETRY_ACTIVE = 1, SP1_RETRY_FAILED = 2 };
 static uint8_t  sp1_retry_state       = SP1_RETRY_IDLE;
 static uint8_t  sp1_retry_attempts    = 0u;
 static uint8_t  sp1_retry_current_ok  = 0u;
-static uint8_t  sp1_retry_motion_cnt  = 0u;
+static uint8_t  sp1_retry_reason      = 0u;
 static uint32_t sp1_retry_start_us    = 0u;
 static uint32_t sp1_retry_current_us  = 0u;
+static uint32_t sp1_retry_motion_us   = 0u;
+static uint32_t sp1_retry_motion_ms   = 0u;
+static uint32_t sp1_retry_edges_start = 0u;
 static int32_t sp_ff       = 0;   /* последняя добавка прямой связи             */
 
 /* Медленное среднее тока для прямой связи. Живёт в файловой области, а не
@@ -2115,7 +2122,10 @@ void mc_trip_reset(void)
   sp1_retry_state      = SP1_RETRY_IDLE;
   sp1_retry_attempts   = 0u;
   sp1_retry_current_ok = 0u;
-  sp1_retry_motion_cnt = 0u;
+  sp1_retry_motion_us  = 0u;
+  sp1_retry_motion_ms  = 0u;
+  sp1_retry_edges_start = 0u;
+  sp1_retry_reason     = 0u;
   sp1_stall_cond       = 0u;
   sp1_stall_ms         = 0u;
   sp1_stall_us         = 0u;
@@ -2961,7 +2971,10 @@ static void speed_and_limits(uint32_t dt_us)
       sp1_retry_state      = SP1_RETRY_IDLE;
       sp1_retry_attempts   = 0u;
       sp1_retry_current_ok = 0u;
-      sp1_retry_motion_cnt = 0u;
+      sp1_retry_motion_us  = 0u;
+      sp1_retry_motion_ms  = 0u;
+      sp1_retry_edges_start = 0u;
+      sp1_retry_reason     = 0u;
     }
   }
   else
@@ -2983,7 +2996,10 @@ static void speed_and_limits(uint32_t dt_us)
       sp1_retry_state      = SP1_RETRY_IDLE;
       sp1_retry_attempts   = 0u;
       sp1_retry_current_ok = 0u;
-      sp1_retry_motion_cnt = 0u;
+      sp1_retry_motion_us  = 0u;
+      sp1_retry_motion_ms  = 0u;
+      sp1_retry_edges_start = 0u;
+      sp1_retry_reason     = 5u;
     }
 
     if (sp1_retry_state == SP1_RETRY_FAILED)
@@ -3013,15 +3029,24 @@ static void speed_and_limits(uint32_t dt_us)
                       (now_us - sp1_retry_start_us)) / 1000u;
 
       /* Успех — только по энкодеру: во время подачи тока umv — это ШИМ,
-         а не ЭДС. */
-      if (sp1_retry_current_ok && enc_abs > SP1_STALL_ENC_RPM)
+         а не ЭДС. Нужны не три случайных отсчёта, а устойчивое движение:
+         выше 60 об/мин не менее 150 мс и несколько НОВЫХ принятых
+         периодов энкодера. Иначе короткий всплеск от импульса тока
+         закрывает попытку, а вал остаётся стоять. */
+      uint32_t edge_delta = enc_good_total - sp1_retry_edges_start;
+      if (sp1_retry_current_ok &&
+          enc_abs > SP1_RETRY_MIN_RPM &&
+          edge_delta >= SP1_RETRY_MIN_EDGES)
       {
-        if (++sp1_retry_motion_cnt >= SP1_RETRY_MOTION_N)
+        if (sp1_retry_motion_us == 0u) sp1_retry_motion_us = now_us;
+        sp1_retry_motion_ms = (now_us - sp1_retry_motion_us) / 1000u;
+        if ((now_us - sp1_retry_motion_us) >= SP1_RETRY_MOTION_US)
         {
           sp1_retry_state      = SP1_RETRY_IDLE;
           sp1_retry_attempts   = 0u;
           sp1_retry_current_ok = 0u;
-          sp1_retry_motion_cnt = 0u;
+          sp1_retry_motion_us  = 0u;
+          sp1_retry_reason     = 2u;   /* успех */
           sp1_stall_cond       = 0u;
           sp1_stall_ms         = 0u;
           sp1_stall_us         = 0u;
@@ -3029,7 +3054,8 @@ static void speed_and_limits(uint32_t dt_us)
       }
       else
       {
-        sp1_retry_motion_cnt = 0u;
+        sp1_retry_motion_us = 0u;
+        sp1_retry_motion_ms = 0u;
       }
 
       if (sp1_retry_state == SP1_RETRY_ACTIVE)
@@ -3037,16 +3063,22 @@ static void speed_and_limits(uint32_t dt_us)
         if (sp1_retry_current_ok &&
             (now_us - sp1_retry_current_us) > SP1_RETRY_HOLD_US)
         {
+          sp1_retry_motion_ms = (sp1_retry_motion_us != 0u) ?
+                                (now_us - sp1_retry_motion_us) / 1000u : 0u;
           trip_set(TRIP_STALL);
           sp1_retry_state = SP1_RETRY_FAILED;
+          sp1_retry_reason = 4u;   /* нет устойчивого движения за hold */
+          sp1_retry_motion_us = 0u;
           sp1_stall_cond  = 0u;
           sp1_stall_ms    = 0u;
         }
         else if (!sp1_retry_current_ok &&
                  (now_us - sp1_retry_start_us) > SP1_RETRY_MAX_US)
         {
+          sp1_retry_motion_ms = 0u;
           trip_set(TRIP_STALL);
           sp1_retry_state = SP1_RETRY_FAILED;
+          sp1_retry_reason = 3u;   /* ток не набрался */
           sp1_stall_cond  = 0u;
           sp1_stall_ms    = 0u;
         }
@@ -3081,7 +3113,10 @@ static void speed_and_limits(uint32_t dt_us)
           sp1_retry_state      = SP1_RETRY_ACTIVE;
           sp1_retry_attempts   = 1u;
           sp1_retry_current_ok = 0u;
-          sp1_retry_motion_cnt = 0u;
+          sp1_retry_motion_us  = 0u;
+          sp1_retry_motion_ms  = 0u;
+          sp1_retry_edges_start = enc_good_total;
+          sp1_retry_reason     = 1u;   /* активна */
           sp1_retry_start_us   = now_us;
           sp1_retry_current_us = 0u;
           sp_kick_reset        = 1u;
@@ -4451,6 +4486,7 @@ static void telemetry(void)
       "\"tg\":%ld,\"rmp\":%ld,\"rs\":%u,\"rn\":%u,\"ht\":%u,"
       "\"uav\":%lu,\"iav\":%lu,\"wav\":%lu,\"west\":%ld,\"ksc\":%lu,\"sp\":%u,\"sps\":%u,\"st\":%u,"
       "\"soft\":%lu,\"ecnt\":%u,\"mfw\":\"%s\",\"stall\":%u,\"stblk\":%u,\"stms\":%lu,\"sthits\":%lu,"
+      "\"srsn\":%u,\"srtm\":%lu,"
       "\"swant\":%ld,\"sint\":%ld,\"wp\":%ld,\"ff\":%ld,\"sstk\":%lu,"
       "\"cal\":%u,\"cali\":%lu,\"calpt\":%u,\"calpass\":%u,\"calwhy\":%u,\"sok\":%u,"
       "\"kl\":\"%s;%s\"}\r\n",
@@ -4500,6 +4536,7 @@ static void telemetry(void)
       (unsigned long)soft_start, (unsigned)enc_ring_cnt, MCU_FW,
       (unsigned)sp1_stall_cond, (unsigned)sp1_stall_block,
       (unsigned long)sp1_stall_ms, (unsigned long)sp1_stall_hits,
+      (unsigned)sp1_retry_reason, (unsigned long)sp1_retry_motion_ms,
       (long)sp_want, (long)sp_integral_fx,
       (long)sp_want_pid, (long)sp_ff, (unsigned long)stack_now,
       (unsigned)calx_state,
