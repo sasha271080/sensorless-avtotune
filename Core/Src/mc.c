@@ -1333,6 +1333,21 @@ static void gains_update(int32_t rpm)
 #define SP1_KICK_DEN   8
 #define SP1_DUTY_LIM_PCT 15     /* страховка от разноса в SP1, % */
 
+/* --- SP1: детектор «тихого» стола ------------------------------------
+   Модель при iref=0 не наблюдаема: она держит последнюю оценку и не
+   видит, что вал встал. Контур, видя west > set, снимает ток — круг
+   замыкается. Энкодер здесь ТОЛЬКО индикатор противоречия, в контур
+   не входит. umv — второй, независимый признак на закрытом мосте.
+   Реакция: сбросить оценку и фильтр, взвести подхват — контур снова
+   подаст ток; если вал реально заклинен, сработают I²t/OC. */
+#define SP1_STALL_HI_RPM      150     /* модель выше — подозрение на стол */
+#define SP1_STALL_ENC_RPM     30      /* энкодер ниже — вал стоит */
+#define SP1_STALL_DUTY        45      /* duty ниже (промилле) — мост закрыт */
+#define SP1_STALL_I_CNT       200     /* |ток| ниже (~0.24 А) — момента нет */
+#define SP1_STALL_EMF_DV      10      /* |umv| ниже 1 В — ЭДС нет */
+#define SP1_STALL_VETO_DV     15      /* |umv| выше 1.5 В — вал точно крутится */
+#define SP1_STALL_US          400000u /* выдержка противоречия, мкс */
+
 /* Ошибка контура скорости ПОСЛЕ мёртвой зоны. Вынесено отдельно, чтобы сброс
    памяти контура (смена источника SP) инициализировал историю D этой же
    величиной: при обнулении в ноль фильтр D на первом такте выдаёт скачок
@@ -2889,6 +2904,48 @@ static void speed_and_limits(uint32_t dt_us)
       soft_start += ss_step;
   }
   mc_rpm_set = mc_inverter_on ? rpm_ramp : rpm_target;
+
+  /* --- SP1: детектор «тихого» стола ------------------------------------
+     Контур снял ток (west > set → iref=0 → duty=0), а модель продолжает
+     «ехать». Энкодер (только индикатор, не обратная связь) и/или
+     измеренное напряжение на закрытом мосте показывают, что вал стоит.
+     Сбрасываем устаревшую оценку и фильтр, взводим подхват: контур
+     увидит ошибку и снова подаст ток. Если вал заклинен — ток потечёт,
+     сработают I²t/OC. SP0/SP2 не затрагиваются. */
+  static uint32_t sp1_stall_us = 0u;
+  if (spd_src == 1u)
+  {
+    int32_t enc_abs = (mc_rpm_enc < 0) ? -mc_rpm_enc : mc_rpm_enc;
+    int32_t u_abs   = (mc_u_dv    < 0) ? -mc_u_dv    : mc_u_dv;
+    uint8_t enc_stall  = (enc_ring_cnt >= 2u && enc_abs < SP1_STALL_ENC_RPM) ? 1u : 0u;
+    uint8_t emf_stall  = (mc_u_ok && u_abs < SP1_STALL_EMF_DV) ? 1u : 0u;
+    uint8_t emf_moving = (u_abs > SP1_STALL_VETO_DV) ? 1u : 0u;
+    uint8_t stuck = 0u;
+
+    if (mc_inverter_on && !ol_mode && !tq_mode && !soft_start &&
+        mc_rpm_set >= (int32_t)MC_SP1_MIN_RPM &&
+        mc_rpm_meas > SP1_STALL_HI_RPM &&
+        mc_duty < (uint32_t)SP1_STALL_DUTY &&
+        mc_i_meas < (int32_t)SP1_STALL_I_CNT &&
+        mc_i_meas > -(int32_t)SP1_STALL_I_CNT &&
+        (enc_stall || emf_stall) && !emf_moving)
+      stuck = 1u;
+
+    if (stuck)
+    {
+      if (sp1_stall_us == 0u) sp1_stall_us = mc_us();
+      else if ((mc_us() - sp1_stall_us) > SP1_STALL_US)
+      {
+        mc_rpm_est    = 0;
+        rpm_filt_fx   = 0;
+        mc_rpm_meas   = 0;
+        sp_kick_reset = 1u;
+        sp1_stall_us  = 0u;
+      }
+    }
+    else sp1_stall_us = 0u;
+  }
+  else sp1_stall_us = 0u;
 
   /* Автомат бездатчикового пуска: на такте контура, после обновления
      измерений и уставки. При MC_SL_START_ENABLE 0 функция пустая. */
