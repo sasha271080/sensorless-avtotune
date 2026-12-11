@@ -11,12 +11,12 @@
 > Репозиторий: https://github.com/sasha271080/sensorless-avtotune (main, код `2eeab59`).
 > Проект: STM32F103C8T6 + ESP8266, SP1 — чистая бездатчиковая модель (энкодер не в контуре), мотор 370 Вт.
 >
-> Проблема: нагрузил до ~2 А, резко снял нагрузку — вал остановился, но модель держит ~500 об/мин; `iref=0`, `duty=0`, ток ≈0, `trip=0`; `umv=0.00`, `uok2=1`. Новый детектор A+D (`Core/Src/mc.c:2908`) не сбросил модель. Позже был `OF` (`on_sw=2`), но до него уже было `on=1`, `iref=0`, `duty=0`.
+> Проблема: нагрузил до ~2 А, резко снял нагрузку — вал остановился, но модель держит ~500 об/мин; `iref=0`, `duty=0`, ток ≈0, `trip=0`; `umv=0.00`, `uok2=1`. Новый детектор A+D (`Core/Src/mc.c:2918`) не сбросил модель. Позже был `OF` (`on_sw=2`), но до него уже было `on=1`, `iref=0`, `duty=0`.
 >
 > Последний лог: https://github.com/sasha271080/sensorless-avtotune/blob/main/docs/logs/2026-12-11/telemetry-2026-12-11-04-08-53.csv — конец файла, строки данных 628–633 (в файле 629–634): `rpm=517…526`, `set=523…525`, `west=500…552`, `cur=-0.002…0.105`, `iref=0.000…0.011`, `duty=0.0…0.3`, `on=1`, `uok2=1`, `umv=0.00…-0.10`, `trip=0`.
 > Ранее: https://github.com/sasha271080/sensorless-avtotune/blob/main/docs/logs/2026-12-11/telemetry-2026-12-11-03-39-25.csv (строки 1388–1394); `...03-28-49.csv` (`pot=0`, отдельно); `...03-12-13.csv` (`CL2002`).
 >
-> Код: `Core/Src/mc.c:2908-2948` — детектор A+D; `1336-1346` — константы; `2454-2512` — оценщик и ветка `!motoring`; `1373-1471` — `speed_loop`; `4757` — вызов; `2759-2779` — сторож; `4640-4651` — `pot_stop`; `2560-2583` — выбор источника; `2515-2520` — Q3.
+> Код: `Core/Src/mc.c:2918-2984` — детектор A+D; `1339-1349` — константы; `2464-2522` — оценщик и ветка `!motoring`; `1376-1474` — `speed_loop`; `4795` — вызов; `2769-2789` — сторож; `4678-4689` — `pot_stop`; `2570-2593` — выбор источника; `2525-2530` — Q3.
 > Документы: https://github.com/sasha271080/sensorless-avtotune/blob/main/docs/SP1-STALL-FIX.md, https://github.com/sasha271080/sensorless-avtotune/blob/main/docs/REVIEW-SP1-STALL.md, https://github.com/sasha271080/sensorless-avtotune/blob/main/docs/QUESTION-AI-SP1-STALL.md, https://github.com/sasha271080/sensorless-avtotune/blob/main/docs/QUESTION-WORKAI-SP1-STALL.md.
 >
 > Вопрос: почему детектор не сработал? Проверь по коду и логу каждое условие (единицы `duty`/тока/`mc_u_dv`, `soft_start`, `spd_src`, `enc_ring_cnt`, `mc_u_ok`, фильтр `mc_rpm_meas`, таймер 400 мс). Отдельно: могла ли на плате быть старая прошивка (в шапке CSV нет `renc/eq` — ESP старый)? Предложи минимальный дифф: либо исправление условий, либо счётчик/флаг детектора и версию прошивки в телеметрии, чтобы отличать сборки. Нужен разбор, дифф/псевдокод и план проверки; код не менять без согласования.
@@ -43,14 +43,14 @@
 
 ## 3. Код для проверки
 
-- Детектор: [`Core/Src/mc.c:2908-2948`](https://github.com/sasha271080/sensorless-avtotune/blob/main/Core/Src/mc.c#L2908-L2948).
-- Константы: [`mc.c:1336-1346`](https://github.com/sasha271080/sensorless-avtotune/blob/main/Core/Src/mc.c#L1336-L1346).
-- Оценщик/`!motoring`: [`mc.c:2454-2512`](https://github.com/sasha271080/sensorless-avtotune/blob/main/Core/Src/mc.c#L2454-L2512).
-- `speed_loop`: [`mc.c:1373-1471`](https://github.com/sasha271080/sensorless-avtotune/blob/main/Core/Src/mc.c#L1373-L1471), вызов [`mc.c:4757`](https://github.com/sasha271080/sensorless-avtotune/blob/main/Core/Src/mc.c#L4757).
-- Сторож: [`mc.c:2759-2779`](https://github.com/sasha271080/sensorless-avtotune/blob/main/Core/Src/mc.c#L2759-L2779).
-- `pot_stop`: [`mc.c:4640-4651`](https://github.com/sasha271080/sensorless-avtotune/blob/main/Core/Src/mc.c#L4640-L4651).
-- Выбор источника SP1: [`mc.c:2560-2583`](https://github.com/sasha271080/sensorless-avtotune/blob/main/Core/Src/mc.c#L2560-L2583).
-- Q3 отключён в SP1: [`mc.c:2515-2520`](https://github.com/sasha271080/sensorless-avtotune/blob/main/Core/Src/mc.c#L2515-L2520).
+- Детектор: [`Core/Src/mc.c:2918-2984`](https://github.com/sasha271080/sensorless-avtotune/blob/main/Core/Src/mc.c#L2918-L2984).
+- Константы: [`mc.c:1339-1349`](https://github.com/sasha271080/sensorless-avtotune/blob/main/Core/Src/mc.c#L1339-L1349).
+- Оценщик/`!motoring`: [`mc.c:2464-2522`](https://github.com/sasha271080/sensorless-avtotune/blob/main/Core/Src/mc.c#L2464-L2522).
+- `speed_loop`: [`mc.c:1376-1474`](https://github.com/sasha271080/sensorless-avtotune/blob/main/Core/Src/mc.c#L1376-L1474), вызов [`mc.c:4795`](https://github.com/sasha271080/sensorless-avtotune/blob/main/Core/Src/mc.c#L4795).
+- Сторож: [`mc.c:2769-2789`](https://github.com/sasha271080/sensorless-avtotune/blob/main/Core/Src/mc.c#L2769-L2789).
+- `pot_stop`: [`mc.c:4678-4689`](https://github.com/sasha271080/sensorless-avtotune/blob/main/Core/Src/mc.c#L4678-L4689).
+- Выбор источника SP1: [`mc.c:2570-2593`](https://github.com/sasha271080/sensorless-avtotune/blob/main/Core/Src/mc.c#L2570-L2593).
+- Q3 отключён в SP1: [`mc.c:2525-2530`](https://github.com/sasha271080/sensorless-avtotune/blob/main/Core/Src/mc.c#L2525-L2530).
 
 ## 4. Вопросы
 
