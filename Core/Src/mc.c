@@ -1312,6 +1312,14 @@ static void gains_update(int32_t rpm)
 #define RPM_OVER_OK 150
 #define RPM_OVER_HYST 100   /* выход из перелёта ниже set+100 (гистерезис 50) */
 
+/* --- Чистая модель SP1: старт, пол и бэкстоп -------------------------- */
+#define MC_SP1_MIN_RPM 400      /* ниже — только SP2/SP0 */
+#define SP1_KICK_MS    1200u    /* максимум удержания стартового тока */
+#define SP1_KICK_RPM   250      /* выше — модель наблюдаема, подхват снят */
+#define SP1_KICK_NUM   3        /* ток подхвата = i_max*3/8 */
+#define SP1_KICK_DEN   8
+#define SP1_DUTY_LIM_PCT 25     /* страховка от разноса в SP1, % */
+
 /* Ошибка контура скорости ПОСЛЕ мёртвой зоны. Вынесено отдельно, чтобы сброс
    памяти контура (смена источника SP) инициализировал историю D этой же
    величиной: при обнулении в ноль фильтр D на первом такте выдаёт скачок
@@ -2672,7 +2680,10 @@ static void speed_and_limits(uint32_t dt_us)
      ноль rpm не должен читаться как обрыв датчика. */
   /* Защиты берут энкодер, пока он даёт ненулевые обороты; если он молчит —
      выбранный источник (модель). Так сторож остаётся независимым от контура. */
-  int32_t rpm_prot = (mc_rpm_enc != 0) ? mc_rpm_enc : mc_rpm_meas;
+  /* В SP1 защиты не должны зависеть от энкодера: он физически читается,
+     но в контур/защиты не входит. Иначе шум датчика даёт ложный OVERSPEED. */
+  int32_t rpm_prot = (spd_src == 1u) ? mc_rpm_meas
+                   : ((mc_rpm_enc != 0) ? mc_rpm_enc : mc_rpm_meas);
 
   if (rpm_prot > (RPM_MAX + RPM_MAX / 5))
     trip_set(TRIP_OVERSPEED);
@@ -2824,6 +2835,12 @@ static void speed_and_limits(uint32_t dt_us)
        такте клампится, а согласование в передаче автомата — нет, и уставка
        могла бы оказаться выше потолка. */
     rpm_target = clamp(rpm_target, (int32_t)rpm_lo, (int32_t)rpm_hi);
+
+    /* SP1 — чистая модель: ниже 400 об/мин она слепа и дёрганая.
+       Ноль не трогаем — стоп по ручке должен работать. */
+    if (spd_src == 1u && rpm_target > 0 &&
+        rpm_target < (int32_t)MC_SP1_MIN_RPM)
+      rpm_target = (int32_t)MC_SP1_MIN_RPM;
 
     if (rpm_ramp + (int32_t)ramp_step_up < rpm_target)
       rpm_ramp += (int32_t)ramp_step_up;
@@ -4700,6 +4717,43 @@ void mc_task(void)
       }
 #endif
 
+#if !MC_SL_START_ENABLE
+      /* --- Стартовый подхват чистой модели (SP1) ----------------------
+         На стоянке модель слепа (west=0), ПИД медленно набирает ток; пока
+         оценка ненаблюдаема, держим ток трогания. Выше SP1_KICK_RPM —
+         отпускаем, дальше штатный ПИД. Энкодер не участвует. */
+      if (spd_src == 1u)
+      {
+        static uint32_t kick_us   = 0u;
+        static uint8_t  kick_hold = 0u;
+        if (!mc_inverter_on)
+        {
+          kick_us = 0u;
+          kick_hold = 0u;
+        }
+        else
+        {
+          int32_t kick_i = (i_max * (int32_t)SP1_KICK_NUM) /
+                           (int32_t)SP1_KICK_DEN;
+          if (mc_rpm_meas >= SP1_KICK_RPM)
+          {
+            kick_us = 0u;
+            kick_hold = 0u;
+          }
+          else
+          {
+            if (kick_us == 0u) kick_us = mc_us();
+            kick_hold = ((mc_us() - kick_us) <= (SP1_KICK_MS * 1000u)) ? 1u : 0u;
+            if (kick_hold && sp_want < kick_i)
+            {
+              sp_want     = kick_i;
+              sp_want_pid = kick_i;
+            }
+          }
+        }
+      }
+#endif
+
       int32_t dslew = sp_want - i_ref_slew;
       /* В бездатчиковом режиме уставку ведём втрое медленнее: быстрые
          ступеньки тока и давали те самые «подгазовки» (по записи скачки
@@ -4785,9 +4839,15 @@ void mc_task(void)
        просить всё больше тока, а тот — всё больше ШИМ. Этот потолок не даёт
        мотору разогнаться выше скорости, соответствующей заданному проценту.
        Задаётся командой DL, 0 = ограничение снято. */
-    if (duty_lim_pct > 0u)
+    int32_t dl_pct = (int32_t)duty_lim_pct;
+    /* SP1: жёсткий бэкстоп от разноса при потере наблюдаемости модели.
+       Если DL не задан или задан выше — в SP1 действует 25 %. */
+    if (spd_src == 1u &&
+        (dl_pct == 0 || dl_pct > (int32_t)SP1_DUTY_LIM_PCT))
+      dl_pct = (int32_t)SP1_DUTY_LIM_PCT;
+    if (dl_pct > 0)
     {
-      int32_t dl = ((int32_t)PWM_MAX * (int32_t)duty_lim_pct) / 100;
+      int32_t dl = ((int32_t)PWM_MAX * dl_pct) / 100;
       if (duty_max > dl) duty_max = dl;
     }
 
