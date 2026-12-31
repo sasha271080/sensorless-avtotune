@@ -24,6 +24,7 @@
 #include "main.h"
 #include "mc.h"
 #include "mc_wifi.h"
+#include "enc_abs.h"
 #include <string.h>
 
 /* --- Журнал последних принятых строк: диагностика «кто шлёт RV».
@@ -32,6 +33,14 @@ char     mc_cmd_log[4][20];
 uint32_t mc_cmd_log_ms[4];
 uint8_t  mc_cmd_log_pos = 0;
 volatile uint8_t mc_cmd_log_busy = 0;   /* идёт запись в кольцо — не читать */
+
+/* Последняя принятая строка для поля "kl" в телеметрии. Кольцо пишется из
+   CDC-ISR, поэтому при одновременной записи отдаём пустую строку. */
+const char *mc_cmd_last(void)
+{
+  if (mc_cmd_log_busy) return "";
+  return mc_cmd_log[(uint8_t)((mc_cmd_log_pos + 3u) & 3u)];
+}
 
 /* ==========================================================================
  *  Разбор беззнакового числа после префикса. Раньше парсер читал до *Len
@@ -79,8 +88,16 @@ void mc_cmd_parse(const uint8_t *buf, uint32_t len)
   mc_cmd_log_busy = 1;
   mc_cmd_log_ms[mc_cmd_log_pos] = HAL_GetTick();
   {
+    /* Нормализуем символы: кавычка, обратный слеш и управляющие байты сделали
+       бы JSON-кадр ("kl":"...") невалидным. Печатный ASCII без " и \ оставляем,
+       остальное заменяем на '?'. */
     uint32_t k = (len < 19u) ? len : 19u;
-    memcpy(mc_cmd_log[mc_cmd_log_pos], buf, k);
+    for (uint32_t i = 0; i < k; i++)
+    {
+      uint8_t c = buf[i];
+      mc_cmd_log[mc_cmd_log_pos][i] =
+        (c >= 0x20u && c <= 0x7Eu && c != '"' && c != '\\') ? (char)c : '?';
+    }
     mc_cmd_log[mc_cmd_log_pos][k] = 0;
   }
   mc_cmd_log_pos = (uint8_t)((mc_cmd_log_pos + 1) & 3u);
@@ -91,20 +108,24 @@ void mc_cmd_parse(const uint8_t *buf, uint32_t len)
 
   /* ON действует только после разблокировки UL1: иначе кнопка «Пуск»
      молча включала бы выход в обход стартовой защёлки. */
-  if (match(buf, len, "ON", 2)) { if (mc_armed && !mc_cal_busy()) inverter_sw = 1; return; }
+  if (match(buf, len, "ON", 2))
+  {
+    if (mc_armed) { inverter_sw = 1; mc_request_start(); }
+    return;
+  }
   if (match(buf, len, "OF", 2)) { inverter_sw = 2; return; }
-  if (match(buf, len, "HB", 2)) { if (!mc_cal_busy()) inverter_sw = 0; return; }
+  if (match(buf, len, "HB", 2)) { inverter_sw = 0; return; }
 
   /* UL1 / UL0 — разблокировать и снова заблокировать выход.
      При старте выход заперт: тумблер и ON не действуют, пока не придёт UL1.
      UL0 сразу возвращает инвертор в ручной режим и гасит выход. */
   if (match(buf, len, "UL", 2) && len >= 3)
   {
-    if (buf[2] == '1') { if (!mc_cal_busy()) mc_armed = 1; }
+    if (buf[2] == '1') { mc_armed = 1; }
     else               { mc_armed = 0; inverter_sw = 0; }
     return;
   }
-  if (match(buf, len, "RP", 2)) { if (!mc_cal_busy()) rpm_virt_sw = 0; return; }
+  if (match(buf, len, "RP", 2)) { rpm_virt_sw = 0; return; }
 
   /* PG — пинг от ПК. Ничего не делает: нужен только чтобы обновить
      last_cmd_ms в начале функции. Телеметрию прошивка отдаёт сама, без
@@ -114,74 +135,134 @@ void mc_cmd_parse(const uint8_t *buf, uint32_t len)
 
   /* RS — снять защёлку защиты (пик / I^2t / энкодер / разгон).
      НОВОЕ: раньше эти состояния снимались только сбросом питания. */
-  if (match(buf, len, "RS", 2)) { if (!mc_cal_busy()) mc_trip_reset(); return; }
+  if (match(buf, len, "RS", 2)) { mc_trip_reset(); return; }
 
-  /* CF — полный сброс настроек к заводским: стереть Flash-конфиг.
-     Выполняется в главном цикле (стирание страницы долгое). */
-  if (match(buf, len, "CF", 2)) { if (!mc_cal_busy()) mc_cfg_reset_req = 1; return; }
-
-  /* --- Автонастройка модели: флаги, работа — в главном цикле ---
-     AT — начать, AX — прервать (PWM в ноль), AR — отчёт,
-     AS — сохранить принятую модель (только после PASS, мотор стоит). */
-  if (match(buf, len, "AT", 2)) { mc_cal_start_req = 1; return; }
-  if (match(buf, len, "AX", 2)) { mc_cal_abort_req = 1; inverter_sw = 2; return; }
-  if (match(buf, len, "AR", 2)) { mc_cal_dump_req  = 1; return; }
-  if (match(buf, len, "AS", 2)) { mc_cal_save_req  = 1; return; }
+  /* CF — ОПАСНО: сброс к заводским, стирание Flash-конфига и перезагрузка
+     (main.c). Чтение параметров — командой CG, не CF. */
+  if (match(buf, len, "CF", 2)) { mc_cfg_reset_req = 1; return; }
 
   /* WE1/WE0 — включить/выключить мост телеметрии в Wi-Fi модуль.
      По умолчанию включён (wifi_enable=1). Выключение останавливает
      и передачу кадров, и приём команд с беспроводного порта. */
-  if (match(buf, len, "WE", 2) && len >= 3) { if (mc_cal_busy()) return; wifi_enable = (buf[2] == '1'); return; }
+  if (match(buf, len, "WE", 2) && len >= 3) { wifi_enable = (buf[2] == '1'); return; }
 
-  if (match(buf, len, "TE", 2) && len >= 3) { if (!mc_cal_busy()) thermal_enable = (buf[2] == '1'); return; }
-  if (match(buf, len, "ME", 2) && len >= 3) { if (!mc_cal_busy()) max_enable     = (buf[2] == '1'); return; }
-  if (match(buf, len, "HW", 2) && len >= 3) { if (!mc_cal_busy()) hw_enable      = (buf[2] == '1'); return; }
-  /* Модельный режим: отдельные коэффициенты (промилле от базовых) и заморозка
-     адаптаций. MK250 MI0 MD0 MF1 MR1 MQ1 — диагностический профиль P-only. */
-  if (match(buf, len, "MK", 2) && parse_u32(buf, len, 2, &v)) { if (mc_cal_busy()) return; if (v >= 0 && v <= 2000) mc_model_kp_pm = (uint16_t)v; return; }
-  if (match(buf, len, "MI", 2) && parse_u32(buf, len, 2, &v)) { if (mc_cal_busy()) return; if (v >= 0 && v <= 2000) mc_model_ki_pm = (uint16_t)v; return; }
-  if (match(buf, len, "MD", 2) && parse_u32(buf, len, 2, &v)) { if (mc_cal_busy()) return; if (v >= 0 && v <= 2000) mc_model_kd_pm = (uint16_t)v; return; }
-  if (match(buf, len, "MF", 2) && len >= 3) { if (mc_cal_busy()) return; mc_model_freeze_scale = (buf[2] == '1'); return; }
-  if (match(buf, len, "MR", 2) && len >= 3) { if (mc_cal_busy()) return; mc_model_ripple_off   = (buf[2] == '1'); return; }
-  if (match(buf, len, "MQ", 2) && len >= 3) { if (mc_cal_busy()) return; mc_model_ff_off       = (buf[2] == '1'); return; }
-  /* MT0/MT1 — таблица kФ: 0 — заводская (сравнение с рабочей прошивкой),
-     1 — калиброванная из Flash. */
-  if (match(buf, len, "MT", 2) && len >= 3) { if (mc_cal_busy()) return; mc_model_tab_sel = (buf[2] == '1') ? 1u : 0u; return; }
+  if (match(buf, len, "TE", 2) && len >= 3) { thermal_enable = (buf[2] == '1'); return; }
+  if (match(buf, len, "ME", 2) && len >= 3) { max_enable     = (buf[2] == '1'); return; }
+  if (match(buf, len, "HW", 2) && len >= 3) { hw_enable      = (buf[2] == '1'); return; }
+  /* EP1/EP0 — защита энкодера (TRIP_ENC) вкл/выкл. EP0 нужен для стоянки
+     под ограничением момента: мотор стоит на токе, защита не должна
+     принимать это за обрыв. EP1 — штатная защита (по умолчанию). */
+  if (match(buf, len, "EP", 2) && len >= 3) { enc_prot_enable = (buf[2] == '1'); return; }
+  /* EF0/EF1/EF2 — отключаемый медианный фильтр сырого raw энкодера (до угла):
+     0 — выкл (по умолчанию), 1 — медиана 3, 2 — медиана 5 (ревью Copilot 24.12). */
+  if (match(buf, len, "EF", 2) && len >= 3)
+  { enc_abs_set_filter((uint8_t)(buf[2] - '0')); return; }
+  /* EA1/EA0 — источник обратной связи по скорости:
+       EA0 (по умолчанию) — импульсный энкодер PB5/EXTI5 (60 имп/об);
+       EA1 — абсолютный магнитный MT6701 через AMC1311 (PB0/PB1, ADC1_IN8/9).
+     Переключать только на остановленном инверторе (как UZ/US в старом usens). */
+  if (match(buf, len, "EA", 2) && len >= 3)
+  {
+    if (!mc_inverter_on)
+    {
+      uint8_t src = (buf[2] == '1') ? 1u : 0u;
+      if (src == 0u && drill_mode) mc_drill_set_mode(0u);
+      mc_enc_src_set(src);
+    }
+    return;
+  }
+
+  /* DR1/DR0 — режим курка (PB5 = частота, MT6701 = обороты).
+     Включать только на остановленном инверторе и только при EA1. */
+  if (match(buf, len, "DR", 2) && len >= 3)
+  {
+    if (buf[2] == '1')
+    {
+      if (!mc_inverter_on && enc_src == 1u)
+      {
+        ol_mode = 0; ol_duty = 0;
+        tq_mode = 0;
+        mc_drill_set_mode(1u);
+      }
+    }
+    else if (!mc_inverter_on)
+    {
+      mc_drill_set_mode(0u);
+    }
+    return;
+  }
+
+  /* DS1/DS0 — разрешение автостопа заклинивания (только на стоянке). */
+  if (match(buf, len, "DS", 2) && len >= 3)
+  {
+    if (!mc_inverter_on) drill_autostop_en = (buf[2] == '1') ? 1u : 0u;
+    return;
+  }
+
+  /* DT<мс> — выдержка подтверждения заклинивания, 100..5000 мс. */
+  if (match(buf, len, "DT", 2) && parse_u32(buf, len, 2, &v))
+  {
+    if (!mc_inverter_on && v >= 100 && v <= 5000)
+      drill_auto_stop_ms = (uint16_t)v;
+    return;
+  }
+
+  /* DF<отсчёты> — минимальный предел тока (I_floor), 100..3000. */
+  if (match(buf, len, "DF", 2) && parse_u32(buf, len, 2, &v))
+  {
+    if (!mc_inverter_on && v >= 100 && v <= 3000 &&
+        v <= (int32_t)drill_i_start)
+      drill_i_floor = (uint16_t)v;
+    return;
+  }
+
+  /* DP<отсчёты> — стартовый предел тока (I_start), 100..3000. */
+  if (match(buf, len, "DP", 2) && parse_u32(buf, len, 2, &v))
+  {
+    if (!mc_inverter_on && v >= 100 && v <= 3000 &&
+        v >= (int32_t)drill_i_floor)
+      drill_i_start = (uint16_t)v;
+    return;
+  }
+  /* AZ<raw>, AS<span> — калибровка абсолютного энкодера MT6701 (enc_abs):
+     raw_zero (отсчёты N−P при угле 0°) и raw_span (отсчёты на оборот 360°).
+     Во Flash не пишутся: после перезагрузки — номинальные 0 / 2264. */
+  if (match(buf, len, "AZ", 2) && parse_u32(buf, len, 2, &v))
+  { enc_abs_set_zero(v); return; }
+  if (match(buf, len, "AS", 2) && parse_u32(buf, len, 2, &v))
+  { enc_abs_set_span(v); return; }
+  /* FT — выдать быстрый след срыва (32 отсчёта по ~2.2 мс), кадр ft. */
+  if (match(buf, len, "FT", 2)) { mc_fast_dump_req = 1u; return; }
   /* ADxxx — задержка авторазблокировки после старта, мс (0 = только UL1) */
-  if (match(buf, len, "AD", 2) && parse_u32(buf, len, 2, &v)) { if (mc_cal_busy()) return; if (v >= 0 && v <= 60000) arm_delay_ms = (uint32_t)v; return; }
+  if (match(buf, len, "AD", 2) && parse_u32(buf, len, 2, &v)) { if (v >= 0 && v <= 60000) arm_delay_ms = (uint32_t)v; return; }
 
   /* EWxxx — окно усреднения периода энкодера, мкс: 1000..60000.
      60000 — прежние ~60 мс (полный оборот на высоких оборотах),
      6000  — один-два периода, минимальная задержка измерения. */
   if (match(buf, len, "EW", 2) && parse_u32(buf, len, 2, &v))
-  { if (mc_cal_busy()) return; if (v >= 1000 && v <= 60000) enc_win_us = (uint32_t)v; return; }
-  if (match(buf, len, "TL", 2) && len >= 3) { if (!mc_cal_busy()) torque_limit = (buf[2] == '1'); return; }
+  { if (v >= 1000 && v <= 60000) enc_win_us = (uint32_t)v; return; }
+  if (match(buf, len, "TL", 2) && len >= 3) { torque_limit = (buf[2] == '1'); return; }
 
   /* BTxxx — длительность форсажа при набросе нагрузки, мс (0=выкл, 100..5000) */
   if (match(buf, len, "BT", 2) && parse_u32(buf, len, 2, &v))
-  { if (mc_cal_busy()) return; if (v == 0 || (v >= 100 && v <= 5000)) boost_time_ms = (uint32_t)v; return; }
+  { if (v == 0 || (v >= 100 && v <= 5000)) boost_time_ms = (uint32_t)v; return; }
 
   /* SSxxx — «цифровой конденсатор»: скорость нарастания ШИМ */
   if (match(buf, len, "SS", 2) && parse_u32(buf, len, 2, &v))
-  { if (mc_cal_busy()) return; if (v >= 1 && v <= 100) ss_step = (uint32_t)v; return; }
+  { if (v >= 1 && v <= 100) ss_step = (uint32_t)v; return; }
 
   /* RUxxx / RDxxx — скорость разгона и торможения уставки */
   if (match(buf, len, "RU", 2) && parse_u32(buf, len, 2, &v))
-  { if (mc_cal_busy()) return; if (v >= 1 && v <= 100) ramp_step_up = (uint32_t)v; return; }
+  { if (v >= 1 && v <= 100) ramp_step_up = (uint32_t)v; return; }
 
   if (match(buf, len, "RD", 2) && parse_u32(buf, len, 2, &v))
-  { if (mc_cal_busy()) return; if (v >= 1 && v <= 100) ramp_step_down = (uint32_t)v; return; }
-
-  /* UVxxx — напряжение сети для пересчёта напряжения на двигателе */
-  if (match(buf, len, "UV", 2) && parse_u32(buf, len, 2, &v))
-  { if (mc_cal_busy()) return; if (v >= 100 && v <= 300) line_voltage = (uint32_t)v; return; }
+  { if (v >= 1 && v <= 100) ramp_step_down = (uint32_t)v; return; }
 
   /* RVxxx — виртуальный задатчик оборотов. Границы — рабочий диапазон
      RL..RH, а не потолок железа: задание вне него прошивка молча
      отвергнет, и человек не поймёт, почему обороты не поехали. */
   if (match(buf, len, "RV", 2) && parse_u32(buf, len, 2, &v))
   {
-    if (mc_cal_busy()) return;
     if (v >= (int32_t)rpm_lo && v <= (int32_t)rpm_hi) { rpm_virt = (uint32_t)v; rpm_virt_sw = 1; }
     return;
   }
@@ -191,12 +272,10 @@ void mc_cmd_parse(const uint8_t *buf, uint32_t len)
      оказаться выше RH, иначе задатчик даст отрицательный размах. */
   if (match(buf, len, "RL", 2) && parse_u32(buf, len, 2, &v))
   {
-    if (mc_cal_busy()) return;
     if (v >= RPM_MIN && v <= (int32_t)rpm_hi - 100) { rpm_lo = (uint32_t)v; return; }
   }
   if (match(buf, len, "RH", 2) && parse_u32(buf, len, 2, &v))
   {
-    if (mc_cal_busy()) return;
     if (v <= RPM_MAX && v >= (int32_t)rpm_lo + 100) { rpm_hi = (uint32_t)v; return; }
   }
 
@@ -205,8 +284,15 @@ void mc_cmd_parse(const uint8_t *buf, uint32_t len)
      обычный режим и мотор дёрнулся бы на пуске. */
   if (match(buf, len, "OL", 2) && len >= 3)
   {
-    if (mc_cal_busy()) return;      /* режим зафиксирован на время сбора */
-    if (buf[2] == '1') { ol_mode = 1; ol_duty = 0; ol_pot = 0; }
+    if (buf[2] == '1')
+    {
+      if (drill_mode)
+      {
+        if (mc_inverter_on) return;
+        mc_drill_set_mode(0u);
+      }
+      ol_mode = 1; ol_duty = 0; ol_pot = 0;
+    }
     else               { ol_mode = 0; ol_duty = 0; }
     return;
   }
@@ -215,81 +301,72 @@ void mc_cmd_parse(const uint8_t *buf, uint32_t len)
      Действует только в разомкнутом режиме. */
   if (match(buf, len, "OP", 2) && parse_u32(buf, len, 2, &v))
   {
-    if (mc_cal_busy()) return;
     if (v >= 0 && v <= PWM_MAX) { ol_duty = (uint32_t)v; ol_pot = 0; }
     return;
   }
 
   /* OT1 / OT0 — отдать задание ШИМ потенциометру или вернуть терминалу */
-  if (match(buf, len, "OT", 2) && len >= 3) { if (mc_cal_busy()) return; ol_pot = (buf[2] == '1'); return; }
+  if (match(buf, len, "OT", 2) && len >= 3) { ol_pot = (buf[2] == '1'); return; }
 
   /* ================== ТЯГОВЫЙ РЕЖИМ ==================
      TQ1/TQ0 — включить/выключить управление моментом.
      Взаимоисключающ с OL: там контуров нет вообще. */
   if (match(buf, len, "TQ", 2) && len >= 3)
   {
-    if (mc_cal_busy()) return;      /* режим зафиксирован на время сбора */
-    if (buf[2] == '1') { tq_mode = 1; ol_mode = 0; ol_duty = 0; }
+    if (buf[2] == '1')
+    {
+      if (drill_mode)
+      {
+        if (mc_inverter_on) return;
+        mc_drill_set_mode(0u);
+      }
+      tq_mode = 1; ol_mode = 0; ol_duty = 0;
+    }
     else                 tq_mode = 0;
     return;
   }
 
-  /* SPn — источник скорости для контура: 0 энкодер, 1 модель, 2 авто.
-     Позволяет проверить бездатчиковый режим, не вынимая разъём.
-     Смена источника сбрасывает память контура: измеренные обороты меняются
-     скачком, и без сброса ПИД отрабатывает его как настоящую ошибку. */
-  if (match(buf, len, "SP", 2) && len >= 3)
-  {
-    if (mc_cal_busy()) return;      /* режим зафиксирован на время сбора */
-    if (buf[2] >= '0' && buf[2] <= '2')
-    {
-      uint8_t ns = (uint8_t)(buf[2] - '0');
-      if (ns != spd_src) { spd_src = ns; mc_speed_ref_reset(); }
-    }
-    return;
-  }
-
   if (match(buf, len, "TC", 2) && parse_u32(buf, len, 2, &v))
-  { if (mc_cal_busy()) return; if (v >= RPM_MIN && v <= RPM_MAX) tq_rpm_cap = (uint32_t)v; return; }
+  { if (v >= RPM_MIN && v <= RPM_MAX) tq_rpm_cap = (uint32_t)v; return; }
 
   if (match(buf, len, "TB", 2) && parse_u32(buf, len, 2, &v))
-  { if (mc_cal_busy()) return; if (v >= 0 && v <= 2000) tq_band = (uint32_t)v; return; }
+  { if (v >= 0 && v <= 2000) tq_band = (uint32_t)v; return; }
 
   if (match(buf, len, "TZ", 2) && parse_u32(buf, len, 2, &v))
-  { if (mc_cal_busy()) return; if (v >= 0 && v <= 500) tq_dz = (uint32_t)v; return; }
+  { if (v >= 0 && v <= 500) tq_dz = (uint32_t)v; return; }
 
   if (match(buf, len, "TR", 2) && parse_u32(buf, len, 2, &v))
-  { if (mc_cal_busy()) return; if (v >= 1 && v <= 200) tq_rate = (uint32_t)v; return; }
+  { if (v >= 1 && v <= 200) tq_rate = (uint32_t)v; return; }
 
   if (match(buf, len, "TM", 2) && parse_u32(buf, len, 2, &v))
-  { if (mc_cal_busy()) return; if (v >= 0 && v <= 3000) tq_imax = (uint32_t)v; return; }
+  { if (v >= 0 && v <= 3000) tq_imax = (uint32_t)v; return; }
 
   if (match(buf, len, "TF", 2) && parse_u32(buf, len, 2, &v))
-  { if (mc_cal_busy()) return; if (v >= 0 && v <= 1000) tq_floor = (uint32_t)v; return; }
+  { if (v >= 0 && v <= 1000) tq_floor = (uint32_t)v; return; }
 
   if (match(buf, len, "TS", 2) && parse_u32(buf, len, 2, &v))
-  { if (mc_cal_busy()) return; if (v >= 0 && v <= 600000) tq_hold_ms = (uint32_t)v; return; }
+  { if (v >= 0 && v <= 600000) tq_hold_ms = (uint32_t)v; return; }
 
   /* CPxxx / CIxxx — контур ТОКА. */
   if (match(buf, len, "CP", 2) && parse_u32(buf, len, 2, &v))
-  { if (mc_cal_busy()) return; if (v > 0 && v <= 5000) ci_kp = v; return; }
+  { if (v > 0 && v <= 5000) ci_kp = v; return; }
 
   if (match(buf, len, "CI", 2) && parse_u32(buf, len, 2, &v))
-  { if (mc_cal_busy()) return; if (v >= 0 && v <= 5000) ci_ki = v; return; }
+  { if (v >= 0 && v <= 5000) ci_ki = v; return; }
 
   /* NC1/NC0 — нелинейный (быстрый) коэффициент контура тока.
      NTnn — порог ошибки в процентах от уставки (1..100),
      NMnn — множитель в десятых (10..50, то есть ×1.0..×5.0). */
-  if (match(buf, len, "NC", 2) && len >= 3) { if (mc_cal_busy()) return; nc_en = (buf[2] == '1'); return; }
+  if (match(buf, len, "NC", 2) && len >= 3) { nc_en = (buf[2] == '1'); return; }
   if (match(buf, len, "NT", 2) && parse_u32(buf, len, 2, &v))
-  { if (mc_cal_busy()) return; if (v >= 1 && v <= 100) nc_thr = (uint32_t)v; return; }
+  { if (v >= 1 && v <= 100) nc_thr = (uint32_t)v; return; }
   if (match(buf, len, "NM", 2) && parse_u32(buf, len, 2, &v))
-  { if (mc_cal_busy()) return; if (v >= 10 && v <= 50) nc_mul = (uint32_t)v; return; }
+  { if (v >= 10 && v <= 50) nc_mul = (uint32_t)v; return; }
 
   /* CLxxxx — предел тока в отсчётах АЦП (834 = 1.00 А, шунт 0.082 Ом).
      НОВОЕ: без этой команды шунт и лимит менялись только перепрошивкой. */
   if (match(buf, len, "CL", 2) && parse_u32(buf, len, 2, &v))
-  { if (mc_cal_busy()) return; if (v >= 50 && v <= 3000) current_limit_set = (uint32_t)v; return; }
+  { if (mc_inverter_on) return; if (v >= 50 && v <= 3000) current_limit_set = (uint32_t)v; return; }
 
   /* DLxx — предел скважности ШИМ в процентах, 0..90 (0 = не ограничено).
      Это потолок, выше которого контур не поднимет ШИМ ни при каких
@@ -297,13 +374,13 @@ void mc_cmd_parse(const uint8_t *buf, uint32_t len)
      регулятор упрётся в этот предел, и мотор не разгонится выше скорости,
      соответствующей этой скважности. Хранится во Flash вместе с настройками. */
   if (match(buf, len, "DL", 2) && parse_u32(buf, len, 2, &v))
-  { if (mc_cal_busy()) return; if (v <= 90) duty_lim_pct = (uint8_t)v; return; }
+  { if (v <= 90) duty_lim_pct = (uint8_t)v; return; }
 
   /* CNxxx — пол току (отсчёты АЦП, 5..current_limit_set). Абсолютный минимум,
      до которого PA3 опускает порог. В отличие от CL — не процент, а отсчёты:
      иначе пол разъезжался при каждой смене предела. */
   if (match(buf, len, "CN", 2) && parse_u32(buf, len, 2, &v))
-  { if (mc_cal_busy()) return; if (v >= 5 && v <= (int32_t)current_limit_set) cl_min_abs = (uint32_t)v; return; }
+  { if (v >= 5 && v <= (int32_t)current_limit_set) cl_min_abs = (uint32_t)v; return; }
 
   /* ================= ТАБЛИЦА АДАПТИВНЫХ КОЭФФИЦИЕНТОВ =================
      ZD          — выдать таблицу на ПК
@@ -316,6 +393,8 @@ void mc_cmd_parse(const uint8_t *buf, uint32_t len)
   if (match(buf, len, "ZD", 2)) { mc_zone_dump_req = 1; return; }
   /* EL — выдать журнал аварий: коды, время с запуска, обороты, ток, ШИМ */
   if (match(buf, len, "EL", 2)) { mc_trip_log_req = 1; return; }
+  /* ER — выдать счётчики умного ресинка 0/360 и режим EF (дамп JSON, docs/15) */
+  if (match(buf, len, "ER", 2)) { mc_enc_diag_req = 1; return; }
   /* TD — выдать кольцевую трассу контура: 256 отсчётов с частотой контура
      (225 Гц, ~1.14 с). Уходит ТОЛЬКО в USB CDC строками "T,...": панель
      ESP разбирает поток JSON и на посторонних строках ловит битые кадры,
@@ -329,20 +408,22 @@ void mc_cmd_parse(const uint8_t *buf, uint32_t len)
     else                           mc_trace_dump_req = 1;
     return;
   }
-  if (match(buf, len, "ZR", 2)) { if (!mc_cal_busy()) mc_zones_default(); return; }
+  if (match(buf, len, "ZR", 2)) { mc_zones_default(); return; }
+  /* ZP — поднять рабочую точку 03.12.2026 (узел 2000 = 2014/400/48).
+     Отдельно от ZR, чтобы «завод» и «рабочая точка» не путались. */
+  if (match(buf, len, "ZP", 2)) { mc_zones_work(); return; }
 
   if (buf[0] == 'Z' && len >= 4 && buf[1] >= '0' && buf[1] <= '9')
   {
-    if (mc_cal_busy()) return;
     uint32_t n = (uint32_t)(buf[1] - '0');
     if (n >= ZONES_N) return;
     if (!parse_u32(buf, len, 3, &v)) return;
 
     switch (buf[2])
     {
-      case 'P': if (v >= 0 && v <= 5000) zone_kp[n] = v; break;
-      case 'I': if (v >= 0 && v <= 5000) zone_ki[n] = v; break;
-      case 'D': if (v >= 0 && v <= 5000) zone_kd[n] = v; break;
+case 'P': if (v >= 0 && v <= MC_PID_MAX) zone_kp[n] = v; break;
+      case 'I': if (v >= 0 && v <= MC_PID_MAX) zone_ki[n] = v; break;
+      case 'D': if (v >= 0 && v <= MC_PID_MAX) zone_kd[n] = v; break;
       case 'R':
         if (v >= 50 && v <= RPM_MAX * 2) { zone_rpm[n] = v; mc_zones_fix(); }
         break;
@@ -354,21 +435,20 @@ void mc_cmd_parse(const uint8_t *buf, uint32_t len)
   /* FR<n> — сдвиг фильтра оборотов (1..4), FD<n> — сдвиг фильтра D (1..4),
      SL<n> — делитель контура скорости (1..32). Настройка на живом моторе. */
   if (match(buf, len, "FR", 2) && parse_u32(buf, len, 2, &v))
-  { if (mc_cal_busy()) return; if (v >= 1 && v <= 4) rpm_filt_shift = (uint32_t)v; return; }
+  { if (v >= 1 && v <= 4) rpm_filt_shift = (uint32_t)v; return; }
 
   if (match(buf, len, "FD", 2) && parse_u32(buf, len, 2, &v))
-  { if (mc_cal_busy()) return; if (v >= 1 && v <= 4) derr_filt_shift = (uint32_t)v; return; }
+  { if (v >= 1 && v <= 4) derr_filt_shift = (uint32_t)v; return; }
 
   /* SL1..SL32: заводское значение speed_loop_div = 16, поэтому прежний
      потолок 8 не давал вернуть его обратно после первой же команды SL. */
   if (match(buf, len, "SL", 2) && parse_u32(buf, len, 2, &v))
-  { if (mc_cal_busy()) return; if (v >= 1 && v <= 32) speed_loop_div = (uint32_t)v; return; }
+  { if (v >= 1 && v <= 32) speed_loop_div = (uint32_t)v; return; }
 
   /* KPxxx / KIxxx / KDxxx — контур СКОРОСТИ */
   if (buf[0] == 'K' && len >= 3 && parse_u32(buf, len, 2, &v))
   {
-    if (mc_cal_busy()) return;
-    if (v < 0 || v > 5000) return;
+    if (v < 0 || v > MC_PID_MAX) return;
     if      (buf[1] == 'P') kp_user = v;
     else if (buf[1] == 'I') ki_user = v;
     else if (buf[1] == 'D') kd_user = v;
@@ -381,7 +461,7 @@ void mc_cmd_parse(const uint8_t *buf, uint32_t len)
 
   /* Pxxx — пауза после срабатывания токовой защиты */
   if (buf[0] == 'P' && parse_u32(buf, len, 1, &v))
-  { if (mc_cal_busy()) return; if (v >= 100 && v <= 30000) pause_time_ms = (uint32_t)v; return; }
+  { if (v >= 100 && v <= 30000) pause_time_ms = (uint32_t)v; return; }
 
   /* ====================== ОДНОБУКВЕННЫЕ КОМАНДЫ ====================== */
   if (len == 1)
@@ -390,15 +470,15 @@ void mc_cmd_parse(const uint8_t *buf, uint32_t len)
     {
       case 'j': json_mode = 1; break;
       case 'o': json_mode = 0; break;
-      case '0': if (!mc_cal_busy()) current_prot_mode = 0; break;   /* рабочий  */
-      case '1': if (!mc_cal_busy()) current_prot_mode = 1; break;   /* отладка  */
-      case '2': if (!mc_cal_busy()) current_prot_mode = 2; break;   /* тест     */
-      case '3': if (!mc_cal_busy()) current_prot_mode = 3; break;   /* тяговый  */
-      case 'a': if (!mc_cal_busy()) pid_auto = 1; break;
-      case 'm': if (!mc_cal_busy()) pid_auto = 0; break;
-      case 'r': if (!mc_cal_busy()) pid_ripple = 1; break;
-      case 's': if (!mc_cal_busy()) pid_ripple = 0; break;
-      case 'w': if (!mc_cal_busy()) mc_cfg_save_req = 1; break;     /* НЕ пишем Flash из ISR */
+      case '0': current_prot_mode = 0; break;   /* рабочий  */
+      case '1': current_prot_mode = 1; break;   /* отладка  */
+      case '2': current_prot_mode = 2; break;   /* тест     */
+      case '3': current_prot_mode = 3; break;   /* тяговый  */
+      case 'a': pid_auto = 1; break;
+      case 'm': pid_auto = 0; break;
+      case 'r': pid_ripple = 1; break;
+      case 's': pid_ripple = 0; break;
+      case 'w': mc_cfg_save_req = 1; break;     /* НЕ пишем Flash из ISR */
       default: break;
     }
   }

@@ -5,7 +5,7 @@
   * @brief          : Контроллер коллекторного двигателя постоянного тока
   *
  *  РАСПИНОВКА ИТОГОВОЙ ПЛАТЫ (аппаратная защита TIM1_BKIN):
- *    PA0/PA1  ADC1_IN0/IN1  ток: ACPL-C790, дифф. выход Vout+/Vout-
+ *    PA0/PA1  ADC1_IN0/IN1  ток: AMC1300, дифф. выход Vout+/Vout-
  *                            шунт 0.082 Ом, усиление 8.2 -> 1 А = 834 отсчёта
  *    PA2      ADC1_IN2      переменный резистор — обороты
  *    PA3      ADC1_IN3      переменный резистор — ток (момент)
@@ -52,6 +52,7 @@
 
 /* Private variables ---------------------------------------------------------*/
 ADC_HandleTypeDef hadc1;
+ADC_HandleTypeDef hadc2;
 DMA_HandleTypeDef hdma_adc1;
 
 TIM_HandleTypeDef htim1;
@@ -64,6 +65,8 @@ void SystemClock_Config(void);
 static void MX_GPIO_Init(void);
 static void MX_DMA_Init(void);
 static void MX_ADC1_Init(void);
+static void MX_ADC2_Init(void);
+static void MX_ADC_MultiMode_Init(void);
 static void MX_TIM1_Init(void);
 /* USER CODE BEGIN PFP */
 static void MX_IWDG_Init(void);
@@ -78,7 +81,12 @@ static void MX_IWDG_Init(void);
    накопление импульсов и времени, чтобы прерывание было коротким. */
 void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin)
 {
-  if (GPIO_Pin == GPIO_PIN_5) mc_enc_edge();
+  if (GPIO_Pin == GPIO_PIN_5)
+  {
+    if (enc_src == 0u) mc_enc_edge();          /* EA0: импульсный энкодер */
+    else if (HAL_GPIO_ReadPin(GPIOB, GPIO_PIN_5) != GPIO_PIN_RESET)
+      mc_trigger_edge();                       /* EA1: PB5 = частота курка */
+  }
 }
 
 /* Половина буфера АЦП готова. НОВОЕ: обработка по половинам снимает гонку
@@ -113,6 +121,8 @@ int main(void)
   MX_GPIO_Init();
   MX_DMA_Init();
   MX_ADC1_Init();
+  MX_ADC2_Init();
+  MX_ADC_MultiMode_Init();
   MX_USB_DEVICE_Init();
   MX_TIM1_Init();
 
@@ -149,10 +159,21 @@ int main(void)
     /* Запись настроек во Flash — ТОЛЬКО здесь. Раньше команда 'w' вызывала
        стирание страницы прямо из прерывания USB: 20..40 мс с остановом
        конвейера, и всё это время ШИМ держал последнее заполнение. */
-    if (mc_cfg_save_req)
+    if (mc_cfg_save_req && !mc_inverter_on)
     {
       mc_cfg_save_req = 0;
       mc_cfg_save();
+    }
+
+    /* CF — стереть страницу конфига. Как и запись, только из главного цикла
+       и только на остановленном моторе: стирание занимает ~20 мс. После
+       стирания — перезагрузка, чтобы вся RAM встала на дефолты прошивки
+       (раньше флаг никто не читал, и команда CF молча ничего не делала). */
+    if (mc_cfg_reset_req && !mc_inverter_on)
+    {
+      mc_cfg_reset_req = 0;
+      mc_cfg_reset();
+      HAL_NVIC_SystemReset();
     }
 
     /* Индикация: код неисправности читается по частоте вспышек */
@@ -236,7 +257,7 @@ static void MX_ADC1_Init(void)
   hadc1.Init.DiscontinuousConvMode = DISABLE;
   hadc1.Init.ExternalTrigConv = ADC_SOFTWARE_START;
   hadc1.Init.DataAlign = ADC_DATAALIGN_RIGHT;
-  hadc1.Init.NbrOfConversion = 4;
+  hadc1.Init.NbrOfConversion = 6;
   if (HAL_ADC_Init(&hadc1) != HAL_OK)
   {
     Error_Handler();
@@ -278,6 +299,101 @@ static void MX_ADC1_Init(void)
   {
     Error_Handler();
   }
+
+  /** Configure Regular Channel: AMC1311 (вход абсолютного энкодера MT6701)
+  */
+  sConfig.Channel = ADC_CHANNEL_8;          /* PB0 = VOUTP */
+  sConfig.Rank = ADC_REGULAR_RANK_5;
+  if (HAL_ADC_ConfigChannel(&hadc1, &sConfig) != HAL_OK)
+  {
+    Error_Handler();
+  }
+
+  /** Configure Regular Channel
+  */
+  sConfig.Channel = ADC_CHANNEL_9;          /* PB1 = VOUTN */
+  sConfig.Rank = ADC_REGULAR_RANK_6;
+  if (HAL_ADC_ConfigChannel(&hadc1, &sConfig) != HAL_OK)
+  {
+    Error_Handler();
+  }
+}
+
+/**
+  * @brief ADC2 Initialization Function (dual regular simultaneous slave)
+  */
+static void MX_ADC2_Init(void)
+{
+  ADC_ChannelConfTypeDef sConfig = {0};
+
+  hadc2.Instance = ADC2;
+  hadc2.Init.ScanConvMode = ADC_SCAN_ENABLE;
+  hadc2.Init.ContinuousConvMode = ENABLE;
+  hadc2.Init.DiscontinuousConvMode = DISABLE;
+  hadc2.Init.ExternalTrigConv = ADC_SOFTWARE_START;
+  hadc2.Init.DataAlign = ADC_DATAALIGN_RIGHT;
+  hadc2.Init.NbrOfConversion = 6;
+  if (HAL_ADC_Init(&hadc2) != HAL_OK)
+  {
+    Error_Handler();
+  }
+
+  sConfig.SamplingTime = ADC_SAMPLETIME_13CYCLES_5;
+  sConfig.Channel = ADC_CHANNEL_1;
+  sConfig.Rank = ADC_REGULAR_RANK_1;
+  if (HAL_ADC_ConfigChannel(&hadc2, &sConfig) != HAL_OK)
+  {
+    Error_Handler();
+  }
+
+  sConfig.Channel = ADC_CHANNEL_2;
+  sConfig.Rank = ADC_REGULAR_RANK_2;
+  if (HAL_ADC_ConfigChannel(&hadc2, &sConfig) != HAL_OK)
+  {
+    Error_Handler();
+  }
+
+  sConfig.Channel = ADC_CHANNEL_3;
+  sConfig.Rank = ADC_REGULAR_RANK_3;
+  if (HAL_ADC_ConfigChannel(&hadc2, &sConfig) != HAL_OK)
+  {
+    Error_Handler();
+  }
+
+  sConfig.Channel = ADC_CHANNEL_0;
+  sConfig.Rank = ADC_REGULAR_RANK_4;
+  if (HAL_ADC_ConfigChannel(&hadc2, &sConfig) != HAL_OK)
+  {
+    Error_Handler();
+  }
+
+  sConfig.Channel = ADC_CHANNEL_9;          /* PB1 = VOUTN, в паре с ADC1 IN8 */
+  sConfig.Rank = ADC_REGULAR_RANK_5;
+  if (HAL_ADC_ConfigChannel(&hadc2, &sConfig) != HAL_OK)
+  {
+    Error_Handler();
+  }
+
+  sConfig.Channel = ADC_CHANNEL_8;          /* PB0: не дублировать ADC1 IN9 на rank 6 */
+  sConfig.Rank = ADC_REGULAR_RANK_6;
+  if (HAL_ADC_ConfigChannel(&hadc2, &sConfig) != HAL_OK)
+  {
+    Error_Handler();
+  }
+}
+
+static void MX_ADC_MultiMode_Init(void)
+{
+  ADC_MultiModeTypeDef multimode = {0};
+
+  multimode.Mode = ADC_DUALMODE_REGSIMULT;
+  if (HAL_ADCEx_MultiModeConfigChannel(&hadc1, &multimode) != HAL_OK)
+  {
+    Error_Handler();
+  }
+
+  /* ADC2 slave also requires EXTTRIG; the HAL multimode start sets it on ADC1. */
+  SET_BIT(hadc2.Instance->CR2, ADC_CR2_EXTTRIG);
 }
 
 /**

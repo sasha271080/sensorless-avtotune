@@ -25,12 +25,12 @@ static uint8_t  rx_ring[WIFI_RX_RING];
 static uint16_t rx_tail = 0;
 
 /* Сборка команды из потока: копим до '\n' или '\r'. */
-static uint8_t  cmd_buf[64];
+static uint8_t  cmd_buf[128];
 static uint16_t cmd_len = 0;
 
 /* Буфер передачи: DMA читает его асинхронно, поэтому он ОТДЕЛЬНЫЙ от
    sbuf телеметрии — иначе следующий кадр затрёт ещё не ушедший. */
-static char     tx_buf[1024];
+static char     tx_buf[TELEM_FRAME_MAX];
 static volatile uint8_t tx_busy = 0;
 
 /* ==========================================================================
@@ -117,7 +117,10 @@ void mc_wifi_init(void)
 uint8_t mc_wifi_send(const char *buf, uint16_t len)
 {
   if (!wifi_enable) return 0;              /* мост выключен — «не отправлено» */
-  if (len == 0 || len > sizeof(tx_buf)) return 0;
+  if (len == 0) return 0;
+  /* Кадр длиннее буфера раньше отбрасывался МОЛЧА, без счётчика: панель
+     показывала «STM молчит», а дропов было ноль. Теперь видно в телеметрии. */
+  if (len > sizeof(tx_buf)) { wifi_tx_drops++; return 0; }
 
   /* Предыдущий кадр ещё не ушёл — ПРОПУСКАЕМ текущий.
      Именно пропускаем, а не ждём: ждать в главном цикле нельзя,
@@ -143,6 +146,20 @@ void HAL_UART_TxCpltCallback(UART_HandleTypeDef *huart)
   if (huart->Instance == USART3) tx_busy = 0;
 }
 
+/* Ошибка UART (ORE/FE/NE/PE, сбой DMA). Без этого tx_busy остаётся 1,
+   и телеметрия по Wi-Fi умирает до перезагрузки: каждый кадр — «занято». */
+void HAL_UART_ErrorCallback(UART_HandleTypeDef *huart)
+{
+  if (huart->Instance == USART3)
+  {
+    tx_busy = 0;
+    HAL_UART_DMAStop(&huart3);
+    HAL_UART_Receive_DMA(&huart3, rx_ring, WIFI_RX_RING);
+    rx_tail = 0;
+    cmd_len = 0;
+  }
+}
+
 /* ==========================================================================
  *  ПРИЁМ
  *
@@ -151,8 +168,13 @@ void HAL_UART_TxCpltCallback(UART_HandleTypeDef *huart)
  * ========================================================================== */
 static void rx_process(void)
 {
-  /* Голова кольца = сколько DMA уже положил */
-  uint16_t head = (uint16_t)(WIFI_RX_RING - __HAL_DMA_GET_COUNTER(&hdma_usart3_rx));
+  /* Голова кольца = сколько DMA уже положил. Остаток счётчика DMA
+     убывает от WIFI_RX_RING до 0; на самом переносе он равен 0, и без
+     модуля голова стала бы WIFI_RX_RING, то есть на весь буфер впереди
+     хвоста. Тогда главный цикл разобрал бы кольцо второй раз — старые
+     команды (RS, w, SP...) выполнились бы повторно. */
+  uint16_t head = (uint16_t)((WIFI_RX_RING -
+                 __HAL_DMA_GET_COUNTER(&hdma_usart3_rx)) % WIFI_RX_RING);
 
   while (rx_tail != head)
   {
@@ -194,6 +216,10 @@ static void rx_recover(void)
   {
     (void)USART3->SR;
     (void)USART3->DR;                       /* чтение снимает флаги */
+    /* DMAStop снимает и передачу, если она шла в этот момент. Без сброса
+       tx_busy следующий кадр навсегда считался бы занятым, и Wi-Fi-канал
+       замолчал бы до перезагрузки. */
+    tx_busy = 0;
     HAL_UART_DMAStop(&huart3);
     HAL_UART_Receive_DMA(&huart3, rx_ring, WIFI_RX_RING);
     rx_tail = 0;

@@ -1,5 +1,15 @@
 /* ==========================================================================
-   ВЕРСИЯ ПАНЕЛИ 2.40     2026-12-03      MT0/MT1 — таблица kФ из панели
+   ВЕРСИЯ ПАНЕЛИ 2.113    2026-12-31      2.113: режим курка — команды DR/DS/DT/DF/DP в белом списке, 166 колонок CSV (dr,dst,ftg,ftv,fper,fta,ipl,iid,stm,ase,asm,srs,dfl), состояние курка в «состоянии»
+   2.112 2026-12-27             2.112: колонки dsu/dsd — пиковые скорости нарастания/спада duty за кадр (ед. ШИМ на блок АЦП)
+   2.106 2026-12-24             2.106: ревью docs/15 — колонка ef (режим EF энкодера, 151 колонка), ER в белом списке (дамп ресинка не в lastFrame); 151 колонка
+   2.105 2026-12-24             2.105: ревью docs/13 — поле зоны min 50 (как в прошивке), подсказка 50..20000; 150 колонок
+   2.104 2026-12-24             2.104: ревью 24.12 — лимиты 10000 об/мин (RV/RL/RH/TC), таблица зон 8 (узлы 8000/10000), EF в белом списке; 150 колонок
+   2.103 2026-12-23             2.103: drell1 + счётчики диагностики arev — поля agl/ars/arc/amd/anr в CSV; 150 колонок
+   2.102 2026-12-23             2.102: drell1 ревью docs/05 — поля stk (стек, Б) и pblk (макс. время process_block, мкс) в CSV; команды AZ/AS в белом списке; 145 колонок
+   2.101 2026-12-23             2.101: drell1 ревью — поле esrc (текущий источник энкодера 0=PB5, 1=MT6701) в CSV; 143 колонки
+   2.100 2026-12-23             2.100: абсолютный энкодер MT6701 (drell1) — поля aang/arpm/arev/aok/araw/aage/amov/amin/amax в CSV, EA в белом списке команд; CSV 142 колонки
+   2.99 2026-12-18             2.99: ревью docs/88 — per-request диагностика отдачи: rid запроса (браузер→ESP), sendBytes (фактически записано), sendRid, sendShort (короткая запись), запись последней медленной отправки slow_rid/slow_us/slow_bytes/slow_len/slow_ago; CSV 133 колонки
+   2.98 2026-12-18             2.98: ревью docs/84 — потоковое чтение тела (body_first_ms/body_last_ms/body_bytes/content_len), на ESP send_us/send_max/send_slow/send_last/send_len, hcMax, WiFi.channel
 
    1.0  базовая панель: телеметрия, команды, TCP-мост, PG-пинг
    1.1  два графика — обороты и ток, выбор серий, пауза, окно 60 с
@@ -47,6 +57,53 @@
         калибровочные средние uav/iav/wav/st, защиты по энкодеру
         отделены от контура скорости
 
+   2.67 2026-12-12 в «Ток и ШИМ» кнопки «U с датчика»/«U по формуле» (UO0/UO1);
+        команда UO добавлена в белый список — раньше панель её не пропускала,
+        поэтому UO0 из терминала панели не доходил до платы.
+   2.66 2026-12-12 в карточке «Электрика» четыре строки про напряжение:
+        «формула», «датчик» (с признаком живости uok2), «расхождение»
+        в вольтах и процентах и «источник U для модели» (датчик/формула,
+        по uval) — видно, что датчик работает и что взял алгоритм.
+   2.65 2026-12-12 в белом списке UK<промилле> и UH<дВ> — датчик напряжения
+        в модели (UK) и потолок по измеренному U (UH). Панель их принимает
+        строкой в терминале; блока в интерфейсе пока нет.
+   2.64 2026-12-12 в «Состоянии» две строки: прошивка STM32 (кадр, mfw) и
+        прошивка ESP8266 (/api/info, fw); поле TC в «Тяговом» больше не
+        обрезает последнюю цифру (стрелки-счётчики убраны, форма в 3
+        колонки); команды из окошечек уходят очередью по одной, а после
+        «Применить» панель сверяет результат с кадром и один раз повторяет
+        то, что плата не приняла (журнал: → / ↻ / ✕).
+   2.63 2026-12-11 retry2: успех — 150 мс устойчивого движения и свежие периоды энкодера; srsn/srtm.
+   2.62 2026-12-11 TRIP_STALL=12 «останов SP1»; одна попытка восстановления.
+2.61 2026-12-11 диагностика SP1: mfw/stall/stblk/stms/sthits/soft/ecnt/sps; кадр 1400;
+CSV-шапка/строка синхронизированы.
+2.60 /api/data отдаёт кадр через sendContent без копии в String;
+        в /cal предел rows снижен до 20000, как в главном CSV.
+   2.59 в телеметрию и CSV добавлен thi — таймер I²t-защиты (0..1000).
+   2.58 на главной и полной панели — индикатор температуры обмотки (оценка
+        тепловой модели): °C, полоса до 150 °C, R обмотки и потери.
+   2.57 доверие датчику напряжения: сброс только по выключению инвертора,
+        набор — с 3 % скважности или на ходу; в телеметрию добавлено uval.
+   2.56 пределы KP/KI/KD и зон P/I/D — 0..10000 (было 5000): на 370 Вт
+        P упирался в потолок и не отрабатывал просадку. Контур тока (CP/CI)
+        и форсаж (BT) остались 0..5000.
+   2.55 строгий разбор ML (11 полей по ≤7 цифр), контрольные точки AT — середины пар, ML только при снятом выходе; буферы 128.`r`n   2.54 модель SP1 переносима: MD — скачать (поле mdl в отчёте), ML<i,k,...,R>
+        — записать (точки тока, kФ, R), MX — стереть; /cal хранит модели
+        браузера под именем (370 Вт и мясорубка) без перезаписи настроек.
+   2.53 тепло: доля до 150 °C (thp), флаг «горячо» (thf), прогноз времени (tht).
+   2.52 в CSV th (0.1 °C), rr (мОм), pl (Вт потерь); на /cal температура обмотки.
+   2.51 Serial.setTimeout(5) — readBytes не подвешивает loop() на секунду; gapNow в /api/info.
+   2.50 точка доступа на канале 11 (канал 1 забит соседями и Bluetooth).
+   2.49 опрос панели 200–300 мс (100 мс убран), в /api/info brx и hreq, таймаут кадра и в uartPump.
+   2.48 /api/info: rst — причина последнего сброса ESP.`r`n   2.47 таймаут разбора: кадр без закрывающей скобки бросается через 400 мс.
+   2.46 Wi-Fi-кадры 5 Гц вместо 10; в /api/info поле gap — максимальный разрыв, мс.
+   2.45 линия STM-ESP 230400 вместо 460800: при Wi-Fi UART ESP терял пачки кадров.
+   2.44 на /cal видны напряжение (В), uraw и uok2, кнопки UZ и US.
+   2.43 в CSV добавлена колонка uok2 (достоверность датчика напряжения) после uraw.
+   2.42 датчик напряжения AMC1311: калибровка UZ/US в белом списке,
+        в CSV колонки umv (В) и uraw (отсчёты) после mcf.
+   2.41 ZP — рабочая точка зон в белом списке; в CSV профиль и база зон
+        (mk/mi/md/bk/bki/bkd/mcf) после kdu.
    2.40 MT0/MT1 — выбор таблицы kФ в панели и в белом списке WiFi.
    2.39 поля «Модель» предзаполнены 400/100/0 (как в прошивке).
    2.38 MK/MI/MD/MF/MR/MQ в белом списке WiFi и поля «Модель» в панели.
@@ -56,7 +113,7 @@
    2.34 главная панель восстановлена; AR показывает только свежий отчёт (X-Cal-Age).
    2.33 AP_PASS/STA_SSID вынесены из публичной копии; AR ждёт свежий отчёт.
    2.32 раздел «Автонастройка»: AT/AX/AR/AS из панели, статус и отчёт AR.
-   Открыли файл в Arduino IDE и в шапке видите 2.40 — версия свежая.
+   Открыли файл в Arduino IDE и в шапке видите 2.72 — версия свежая.
    Номер дублируется в панели: строка «диагностика» и /api/info (поле fw).
    ========================================================================== */
 
@@ -110,10 +167,10 @@
  *  НАСТРОЙКИ
  * ========================================================================== */
 
-#define FW_VERSION      "2.40-sens"
+#define FW_VERSION      "2.112-sens"
 
 /* Должно совпадать с WIFI_BAUD в Core/Inc/mc_wifi.h */
-#define LINK_BAUD       460800u
+#define LINK_BAUD       230400u
 
 /* Буфер приёма UART. 4096 байт = 89 мс при 460800. Открытие страницы панели
    (~20 КБ) на медленном клиенте этот запас может съесть: тогда пара кадров
@@ -121,7 +178,7 @@
 #define RX_BUFFER_SIZE  4096
 
 /* Максимальный кадр. В прошивке sbuf = 1024 байта, берём с запасом. */
-#define FRAME_MAX       1280
+#define FRAME_MAX       1440
 
 #define HTTP_PORT       80
 #define BRIDGE_PORT     23
@@ -136,26 +193,26 @@
 #define STALE_MS        1500u
 
 /* Отсчётов АЦП на 1 А. Должно совпадать с I_CNT_PER_A в Core/Inc/mc.h
-   (шунт 0.082 Ом, ACPL-C790 x8.2, Vref 3.3 В, 12 бит -> 834 отсчёта).
+   (шунт 0.082 Ом, AMC1300 x8.2, Vref 3.3 В, 12 бит -> 834 отсчёта).
    Это значение по умолчанию: в панели его можно пересчитать под свой шунт,
    результат хранится в localStorage браузера. */
 static const float I_CNT_PER_A = 834.0f;
 
 /* --- Точка доступа. Пароль короче 8 символов ESP8266 не примет. --- */
-static const char AP_SSID[] = "MotorCtrl";
-static const char AP_PASS[] = "";   /* впишите свой: пусто = открытая точка доступа */
+#define AP_CH 11u                /* канал точки доступа: 1 обычно забит соседями */
+static const char AP_SSID[] = "MotorCtrl";static const char AP_PASS[] = "";   /* впишите свой: пусто = открытая точка доступа */
 
 /* --- Домашняя сеть. Пусто = работать только точкой доступа.
        Заполнено = AP+STA, панель доступна и по 192.168.4.1, и по IP роутера.
        ВПИШИТЕ ПАРОЛЬ ниже: без него модуль поднимется точкой доступа, но к
        роутеру не подключится, и в панели будет «STA нет связи». --- */
-static const char STA_SSID[] = "";   /* имя домашней сети */
-static const char STA_PASS[] = "";
+static const char STA_SSID[] = "akado_9";   /* имя домашней сети */
+static const char STA_PASS[] = "37831991";
 
-/* --- Статический IP в домашней сети: адрес панели не меняется от DHCP.
-       Шлюз и маска должны совпадать с вашей сетью; адрес брать вне пула
-       DHCP роутера (например, 150 при пуле 100..199). --- */
-static const char STA_IP[]   = "192.168.0.150";
+/* --- IP в домашней сети. "0" = DHCP (адрес выдаёт роутер; смотреть в
+       /api/info по точке доступа и по mDNS motor.local). Для статического
+       адреса впишите IP/шлюз/маску своей сети (адрес вне пула DHCP). --- */
+static const char STA_IP[]   = "0";
 static const char STA_GW[]   = "192.168.0.1";
 static const char STA_MASK[] = "255.255.255.0";
 
@@ -169,6 +226,7 @@ static WiFiClient        bridgeCli;
 
 static bool     staMode   = false;
 static bool     mdnsReady = false;
+static uint16_t staAttempts = 0;   /* попытки подключения к домашней сети */
 
 /* --- последний целый JSON-кадр от STM32 --- */
 static char     lastFrame[FRAME_MAX];
@@ -190,10 +248,17 @@ static char     calFrame[FRAME_MAX];
 static uint16_t calLen = 0;
 static uint32_t calMs  = 0;
 
+/* --- ER: {"er":[...],"ef":...} — дамп умного ресинка, отдельно от телеметрии --- */
+static char     erFrame[256];
+static uint16_t erLen  = 0;
+static uint32_t erMs   = 0;
+static uint32_t erSeq  = 0;
+
 /* --- сборка кадра из потока --- */
 static char     fbuf[FRAME_MAX];
 static uint16_t flen  = 0;
 static uint8_t  depth = 0;
+static uint32_t frameStartMs = 0;   /* когда начался текущий кадр, мс */
 
 /* --- буфер моста: копим строку, отдаём в TCP целиком --- */
 static uint8_t  stage[FRAME_MAX];
@@ -219,6 +284,10 @@ static uint8_t  cmdLogPos = 0;
 static uint32_t lastPingMs   = 0;
 static uint32_t fpsMark      = 0;
 static uint32_t fpsCount     = 0;
+static uint32_t frameGapMax  = 0;   /* максимальный разрыв между кадрами, мс */
+static uint32_t frameGapNow  = 0;   /* текущий разрыв, мс (считается в /api/info) */
+static uint32_t bytesRx      = 0;   /* принято байт по UART */
+static uint32_t httpReq      = 0;   /* обслужено запросов /api/data */
 static uint32_t fpsVal       = 0;
 
 /* Кадр считается свежим, если он не старше STALE_MS. Устаревший кадр панель
@@ -300,8 +369,12 @@ a{color:var(--acc);text-decoration:none}
   <div class="row"><span>задание тока</span><b id="irefA">—</b></div>
   <div class="row"><span>порог с PA3</span><b id="tqA">—</b></div>
   <div class="bar" style="margin-top:2px"><i id="tqBar"></i></div>
-  <div class="row"><span>напряжение двигателя</span><b id="mvV">—</b></div>
-  <div class="row"><span>мощность</span><b id="pW">—</b></div>
+</div>
+
+<div class="card">
+  <div class="row"><span>температура обмотки (оценка)</span><b><span id="thC">—</span> °C</b></div>
+  <div class="bar"><i id="thBar"></i></div>
+  <div class="row"><span>до 150 °C</span><b><span id="thPct">—</span> %</b></div>
 </div>
 
 <div class="card">
@@ -311,12 +384,7 @@ a{color:var(--acc);text-decoration:none}
 
 <div class="card">
   <div class="row"><span>задание с ползунка</span><b><span id="rvVal">—</span> об/мин</b></div>
-  <input type="range" id="rv" min="30" max="6000" step="10" value="1000">
-  <div class="btns" style="grid-template-columns:1fr 1fr 1fr;margin:4px 0 0">
-    <button class="pri" id="rvGo">Задать</button>
-    <button data-c="RP">На потенциометр</button>
-    <button id="rvMode">На ползунок</button>
-  </div>
+  <input type="range" id="rv" min="30" max="10000" step="10" value="1000">
   <p class="hint">«Задать» отправляет RV — привод переходит на ползунок. «На потенциометр» возвращает управление PA2.</p>
 </div>
 
@@ -324,7 +392,8 @@ a{color:var(--acc);text-decoration:none}
 
 <script>
 var IC=834;
-var TRIP={1:'перегрузка',2:'пик тока',3:'тепловая',4:'энкодер',5:'разнос',6:'стоянка под током',7:'датчик тока',8:'обрыв якоря',9:'связь',10:'watchdog',11:'аппаратная'};
+var TRIP={1:'перегрузка',2:'пик тока',3:'тепловая',4:'энкодер',5:'разнос',6:'стоянка под током',7:'датчик тока',8:'обрыв якоря',9:'связь',10:'watchdog',11:'аппаратная',12:'останов SP1'};
+var DST=['ВЫКЛ','СТАРТ','РАЗГОН','РАБОТА','ЗАКЛИН.','АВТОСТОП'];
 function $(id){return document.getElementById(id)}
 function fmt(v,d){return (v===undefined||v===null||isNaN(v))?'—':Number(v).toFixed(d)}
 function bar(id,p){var e=$(id);e.style.width=Math.max(0,Math.min(100,p))+'%';e.className=p>95?'bad':(p>75?'warn':'');}
@@ -361,9 +430,13 @@ async function tick(){
       var tqA=(j.tqp||0)/IC;
       $('tqA').textContent=fmt(tqA,2)+' А'+(clA>0?(' / '+fmt(clA,2)):'');
       bar('tqBar', clA>0?tqA/clA*100:0);
-      $('mvV').textContent=fmt(j.mv,0)+' В';
-      $('pW').textContent=fmt((j.mv||0)*rmsA,0)+' Вт';
-      $('st').textContent=j.on?'ВКЛ':'ВЫКЛ';
+      var thC=(j.th!==undefined?j.th/10:null);
+      $('thC').textContent=thC===null?'—':fmt(thC,1);
+      var thp=(j.thp!==undefined?j.thp/10:0);
+      bar('thBar', thp);
+      $('thPct').textContent=thp?thp.toFixed(0)+' %':'—';
+      $('thC').style.color=thC>=130?'var(--bad)':(thC>=90?'var(--warn)':'');
+      $('st').textContent=(j.on?'ВКЛ':'ВЫКЛ')+(j.dr?(' · курок: '+(DST[j.dst]||('код '+j.dst))):'');
       $('st').style.color=j.on?'var(--ok)':'var(--dim)';
       $('trip').textContent=j.trip?(TRIP[j.trip]||('код '+j.trip)):'нет';
       $('trip').style.color=j.trip?'var(--bad)':'var(--ok)';
@@ -434,7 +507,13 @@ button.dng{background:#3a1d1d;border-color:#5a2a2a;color:#ffb3b3}
 button:active{box-shadow:0 0 0 2px var(--acc) inset}
 label.f{display:flex;flex-direction:column;gap:4px;font-size:11px;color:var(--dim)}
 label.f .cmd{font-size:10px;color:#5f6b7a;letter-spacing:.04em;margin-left:4px}
-input[type=number],input[type=range]{font:inherit;background:#0d1218;border:1px solid var(--line);border-radius:8px;color:var(--txt);padding:6px 8px;width:100%;min-width:0}
+input[type=number],input[type=range]{font:inherit;background:#0d1218;border:1px solid var(--line);border-radius:8px;color:var(--txt);padding:6px 7px;width:100%;min-width:0}
+/* Стрелки-счётчики съедали 16 px ширины поля: в узкой карточке последняя
+   цифра значения (1500 у TC) упиралась в них и обрезалась. Значения здесь
+   набирают с клавиатуры, стрелки только мешают. */
+input[type=number]{-moz-appearance:textfield;appearance:textfield}
+input[type=number]::-webkit-outer-spin-button,
+input[type=number]::-webkit-inner-spin-button{-webkit-appearance:none;margin:0}
 input[type=range]{padding:0;height:28px}
 .form{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:8px}
 .form .f{justify-content:flex-end}
@@ -471,8 +550,12 @@ canvas{width:100%;height:150px;display:block}
 .ztab td{padding:2px 4px}
 .ztab td:first-child{color:var(--dim);width:18px}
 .ztab input{width:100%;padding:4px 6px;font-size:12px}
-#termOut{font:11px/1.5 ui-monospace,Consolas,monospace;color:var(--dim);max-height:130px;overflow:auto;background:#0d1218;border:1px solid var(--line);border-radius:8px;padding:8px;margin-top:8px;white-space:pre-wrap}
-#csvBtn.on{background:#3a331d;border-color:var(--warn);color:var(--warn)}
+#termOut,#erOut{font:11px/1.5 ui-monospace,Consolas,monospace;color:var(--dim);max-height:130px;overflow:auto;background:#0d1218;border:1px solid var(--line);border-radius:8px;padding:8px;margin-top:8px;white-space:pre-wrap}
+#csvBtn.on,#fastBtn.on{background:#3a331d;border-color:var(--warn);color:var(--warn)}
+input[type=range]{width:100%;accent-color:#4aa3ff;margin:4px 0}
+.modgrid{display:grid;grid-template-columns:1fr 1fr;gap:10px 16px}
+.modgrid .f b{float:right;color:var(--txt)}
+#modMsg{margin:6px 0 0;color:var(--dim);font-size:12px}
 .hint{color:var(--dim);font-size:12px;margin:8px 0 0}
 ul.legend{margin:6px 0 0;padding:0;list-style:none;font-size:11px;line-height:1.55;color:var(--dim)}
 ul.legend li{display:flex;gap:6px}
@@ -511,25 +594,15 @@ ul.legend b{color:#c9d4e2;min-width:24px;font-weight:600;flex:0 0 auto}
       <div class="row"><span>RMS тока</span><b id="rmsA">—</b></div>
       <div class="row"><span>заполнение ШИМ</span><b id="duty">—</b></div>
       <div class="bar"><i id="dBar"></i></div>
-      <div class="row"><span>напряжение двигателя</span><b id="mv">—</b></div>
-      <div class="row"><span>мощность (Uср × Iср)</span><b id="pwr">—</b></div>
     </div>
 
     <div class="card">
-      <h2>Калибровка (окно 1 с)</h2>
-      <div class="row"><span>U среднее</span><b id="uav">—</b></div>
-      <div class="row"><span>I среднее</span><b id="iav">—</b></div>
-      <div class="row"><span>обороты средние</span><b id="wav">—</b></div>
-      <div class="row"><span>оценка по модели</span><b id="west">—</b></div>
-      <div class="row"><span>разница с датчиком</span><b id="werr">—</b></div>
-      <div class="row"><span>поправка модели</span><b id="ksc">—</b></div>
-      <div class="row"><span>источник скорости</span><b id="spv">—</b></div>
-      <div class="btns" style="grid-template-columns:1fr 1fr 1fr;margin:4px 0 0">
-        <button data-cmd="SP0">Датчик</button>
-        <button data-cmd="SP1">Модель</button>
-        <button data-cmd="SP2">Авто</button>
-      </div>
-      <div class="row"><span>точка</span><b id="stv">—</b></div>
+      <h2>Температура обмотки (оценка)</h2>
+      <div class="big"><span id="thC">—</span><small>°C</small></div>
+      <div class="bar"><i id="thBar"></i></div>
+      <div class="row"><span>до 150 °C</span><b id="thPct">—</b></div>
+      <div class="row"><span>R обмотки</span><b id="thR">—</b></div>
+      <div class="row"><span>потери I²R</span><b id="thP">—</b></div>
     </div>
 
     <div class="card">
@@ -544,6 +617,33 @@ ul.legend b{color:#c9d4e2;min-width:24px;font-weight:600;flex:0 0 auto}
       <div class="row"><span>ПИД</span><b id="sAuto">—</b></div>
       <div class="row"><span>задатчик</span><b id="sVs">—</b></div>
       <div class="row"><span>диагностика</span><b id="cnt">—</b></div>
+      <div class="row" style="margin-top:10px;padding-top:8px;border-top:1px dashed #202836"><span>прошивка STM32</span><b id="sFwStm">—</b></div>
+      <div class="row"><span>прошивка ESP8266</span><b id="sFwEsp">—</b></div>
+    </div>
+
+    <div class="card">
+      <h2>Энкодер</h2>
+      <div class="row"><span>обороты контур / сырой</span><b id="encRpm">—</b></div>
+      <div class="row"><span>годные фронты /с (eok)</span><b id="encEok">—</b></div>
+      <div class="row"><span>глюки /с (eg)</span><b id="encEg">—</b></div>
+      <div class="row"><span>разброс периодов, ‰ (esp)</span><b id="encEsp">—</b></div>
+      <div class="row"><span>скважность прорези, ‰ (eduty)</span><b id="encDuty">—</b></div>
+      <div class="row"><span>заполнение кольца (ecnt)</span><b id="encCnt">—</b></div>
+      <div class="row"><span>последний период (eper)</span><b id="encPer">—</b></div>
+      <div class="row"><span>возраст фронта (eage)</span><b id="encAge">—</b></div>
+      <div class="row"><span>медиана 3 на низах (emed)</span><b id="encMed">—</b></div>
+      <div class="row"><span>глюки: таймаут/коротк./ширина/антигл.</span><b id="encGl">—</b></div>
+      <div class="row"><span>FR / FD / EW</span><b id="encFrFd">—</b></div>
+      <div class="row"><span>защита TRIP_ENC</span><b id="encTrip">—</b></div>
+      <pre id="encLog" style="font:11px/1.5 ui-monospace,Consolas,monospace;color:var(--dim);max-height:120px;overflow:auto;background:#0d1218;border:1px solid var(--line);border-radius:8px;padding:8px;margin-top:8px;white-space:pre-wrap">—</pre>
+      <ul class="legend">
+        <li><b>eok/eg</b> — годные и забракованные фронты за секунду.</li>
+        <li><b>esp</b> — разброс периодов за оборот в промилле (биение диска): 0 идеально, 100 = 10 %.</li>
+        <li><b>eduty</b> — скважность прорези в промилле: 500 = прорезь равна перемычке.</li>
+        <li><b>eper/eage</b> — последний принятый период и возраст последнего фронта (мкс): растёт при обрыве/остановке.</li>
+        <li><b>emed</b> — на низких оборотах (<333 об/мин) работает медиана трёх периодов.</li>
+        <li><b>TRIP_ENC</b> — защита: «обрыв» (были фронты, потом пропали) или «залипание» (ШИМ высокий, обороты стоят).</li>
+      </ul>
     </div>
 
     <div class="card">
@@ -575,6 +675,7 @@ ul.legend b{color:#c9d4e2;min-width:24px;font-weight:600;flex:0 0 auto}
         <div class="tgl">Тепловая I&sup2;t <span class="cmd">TE</span><label class="sw"><input type="checkbox" id="te" data-on="te"><span></span></label></div>
         <div class="tgl">Максимальная &times;2 <span class="cmd">ME</span><label class="sw"><input type="checkbox" id="me" data-on="me"><span></span></label></div>
         <div class="tgl">Аппаратная защита <span class="cmd">HW</span><label class="sw"><input type="checkbox" id="hw" data-on="hw"><span></span></label></div>
+        <div class="tgl">Защита энкодера <span class="cmd">EP</span><label class="sw"><input type="checkbox" id="ep" data-on="ep" checked><span></span></label></div>
         <div class="tgl">Авто-ПИД <span class="cmd">a / m</span><label class="sw"><input type="checkbox" id="auto" data-on="auto"><span></span></label></div>
         <div class="tgl">Контроль пульсаций <span class="cmd">r / s</span><label class="sw"><input type="checkbox" id="rip" data-on="rip"><span></span></label></div>
       </div>
@@ -582,6 +683,7 @@ ul.legend b{color:#c9d4e2;min-width:24px;font-weight:600;flex:0 0 auto}
         <li><b>TL</b> — ограничение момента: ширина ШИМ режется по аналоговому входу PA3.</li>
         <li><b>TE</b> — тепловая защита I&sup2;t: копит перегрев и отключает мотор.</li>
         <li><b>HW</b> — аппаратная защита BKIN (компаратор шунта): HW0 отключает реакцию на срыв, HW1 включает.</li>
+        <li><b>EP</b> — защита энкодера (TRIP_ENC): EP0 отключает её на время стоянки под ограничением момента (мотор держит момент, стоя), EP1 включает обратно. Запрет/разблокировка выхода и тепловая защита продолжают действовать.</li>
         <li><b>ME</b> — разрешает кратковременный двойной предел тока.</li>
         <li><b>a / m</b> — авто-ПИД из таблицы зон или ручные коэффициенты.</li>
         <li><b>r / s</b> — контроль пульсаций тока.</li>
@@ -591,7 +693,7 @@ ul.legend b{color:#c9d4e2;min-width:24px;font-weight:600;flex:0 0 auto}
 
     <div class="card">
       <h2>Задатчик оборотов</h2>
-      <input type="range" id="rv" min="30" max="6000" step="10" value="1000">
+      <input type="range" id="rv" min="30" max="10000" step="10" value="1000">
       <div class="row"><span>RV</span><b><span id="rvVal">—</span> об/мин</b></div>
       <div class="btns" style="margin-top:8px">
         <button class="pri" id="rvGo">Задать</button>
@@ -599,8 +701,8 @@ ul.legend b{color:#c9d4e2;min-width:24px;font-weight:600;flex:0 0 auto}
         <button id="rvMode">Перейти на ползунок</button>
       </div>
       <div class="form" style="grid-template-columns:1fr 1fr;margin-top:8px">
-        <label class="f">RL, об/мин<input type="number" id="rl" min="30" max="5900" step="10"></label>
-        <label class="f">RH, об/мин<input type="number" id="rh" min="130" max="6000" step="10"></label>
+        <label class="f">RL, об/мин<input type="number" id="rl" min="30" max="9900" step="10"></label>
+        <label class="f">RH, об/мин<input type="number" id="rh" min="130" max="10000" step="10"></label>
       </div>
       <div class="btns" style="margin-top:8px">
         <button class="pri" id="rangeGo">Задать диапазон</button>
@@ -609,7 +711,7 @@ ul.legend b{color:#c9d4e2;min-width:24px;font-weight:600;flex:0 0 auto}
       <ul class="legend">
         <li><b>RV</b> — задание оборотов с панели в пределах RL..RH, действует вместо потенциометра; больше — быстрее.</li>
         <li><b>RP</b> — вернуть задание на потенциометр.</li>
-        <li><b>RL..RH</b> — 30..6000 об/мин, между ними минимум 100; задание вне диапазона отвергнется, и ползунок RV шире не встанет.</li>
+        <li><b>RL..RH</b> — 30..10000 об/мин, между ними минимум 100; задание вне диапазона отвергнется, и ползунок RV шире не встанет.</li>
         <li><b>PG</b> — панель шлёт раз в секунду; если закрыть браузер, через 5 с сработает TRIP_COMM.</li>
       </ul>
     </div>
@@ -617,9 +719,9 @@ ul.legend b{color:#c9d4e2;min-width:24px;font-weight:600;flex:0 0 auto}
     <div class="card">
       <h2>ПИД скорости</h2>
       <div class="form">
-        <label class="f">Kp<input type="number" id="kp" min="0" max="5000" step="1"></label>
-        <label class="f">Ki<input type="number" id="ki" min="0" max="5000" step="1"></label>
-        <label class="f">Kd<input type="number" id="kd" min="0" max="5000" step="1"></label>
+        <label class="f">Kp<input type="number" id="kp" min="0" max="10000" step="1"></label>
+        <label class="f">Ki<input type="number" id="ki" min="0" max="10000" step="1"></label>
+        <label class="f">Kd<input type="number" id="kd" min="0" max="10000" step="1"></label>
       </div>
       <div class="btns" style="margin-top:8px">
         <button class="pri" id="pidGo">Применить</button>
@@ -628,9 +730,9 @@ ul.legend b{color:#c9d4e2;min-width:24px;font-weight:600;flex:0 0 auto}
       </div>
       <div class="row"><span>действующие</span><b id="pidEff">—</b></div>
       <ul class="legend">
-        <li><b>Kp</b> — 0..5000; больше — жёстче держит обороты, но даёт раскачку.</li>
-        <li><b>Ki</b> — 0..5000; больше — быстрее убирает остаточную ошибку, но медлит и перерегулирует.</li>
-        <li><b>Kd</b> — 0..5000; больше — гасит выбросы, усиливает шум энкодера.</li>
+        <li><b>Kp</b> — 0..10000; больше — жёстче держит обороты, но даёт раскачку.</li>
+        <li><b>Ki</b> — 0..10000; больше — быстрее убирает остаточную ошибку, но медлит и перерегулирует.</li>
+        <li><b>Kd</b> — 0..10000; больше — гасит выбросы, усиливает шум энкодера.</li>
         <li><b>Авто</b> — коэффициенты берутся из таблицы зон, ручные не действуют.</li>
       </ul>
     </div>
@@ -663,8 +765,8 @@ ul.legend b{color:#c9d4e2;min-width:24px;font-weight:600;flex:0 0 auto}
         <button id="tqOff">Выключить</button>
       </div>
       <div class="row"><span>состояние</span><b id="tqState">—</b></div>
-      <div class="form form4" style="margin-top:8px">
-        <label class="f">TC, об/мин<input type="number" id="tc" min="30" max="6000" step="10"></label>
+      <div class="form" style="margin-top:8px">
+        <label class="f">TC, об/мин<input type="number" id="tc" min="30" max="10000" step="10"></label>
         <label class="f">TB<input type="number" id="tb" min="0" max="2000" step="10"></label>
         <label class="f">TZ<input type="number" id="tz" min="0" max="500" step="5"></label>
         <label class="f">TR<input type="number" id="tr" min="1" max="200" step="1"></label>
@@ -677,7 +779,7 @@ ul.legend b{color:#c9d4e2;min-width:24px;font-weight:600;flex:0 0 auto}
       </div>
       <p class="hint">Момент вместо скорости: уставка пересчитывается в ток. Взаимоисключающ с разомкнутым контуром.</p>
       <ul class="legend">
-        <li><b>TC</b> — 30..6000 об/мин; выше него тяга плавно гасится.</li>
+        <li><b>TC</b> — 30..10000 об/мин; выше него тяга плавно гасится.</li>
         <li><b>TB</b> — 0..2000 об/мин; больше — раньше начинается спад и длиннее полка.</li>
         <li><b>TZ</b> — 0..500 отсч. (≈0..0,6 А); больше — больше мёртвый ход ручки.</li>
         <li><b>TR</b> — 1..200 отсч. за такт 40 мс (≈0,001..0,24 А); больше — резче нарастает ток.</li>
@@ -695,7 +797,6 @@ ul.legend b{color:#c9d4e2;min-width:24px;font-weight:600;flex:0 0 auto}
         <label class="f">RD<input type="number" id="rd" min="1" max="100" step="1"></label>
       </div>
       <div class="form" style="grid-template-columns:1fr 1fr">
-        <label class="f">UV, В<input type="number" id="uv" min="100" max="300" step="1"></label>
         <label class="f">P, мс<input type="number" id="pz" min="100" max="30000" step="100" placeholder="3000"></label>
       </div>
       <ul class="legend">
@@ -712,6 +813,76 @@ ul.legend b{color:#c9d4e2;min-width:24px;font-weight:600;flex:0 0 auto}
     </div>
 
     <div class="card wide">
+      <h2>Ограничение тока (CL)</h2>
+      <div class="modgrid">
+        <label class="f" title="ограничение тока; менять только на остановленном моторе">CL, А <b id="clV">2.40</b>
+          <input type="range" id="clR" min="1" max="3" step="0.01" value="2.4"></label>
+      </div>
+      <p id="modMsg">—</p>
+      <p id="modInd" class="hint">—</p>
+      <div class="btns" style="margin-top:8px">
+        <button class="pri" id="modGo">Применить</button>
+      </div>
+      <ul class="legend">
+        <li><b>CL</b> — ограничение тока, амперы (2.40 А ≈ 2003 отсчёта). Менять только на остановленном моторе.</li>
+        <li><b>Применить</b> отправляет CL; фактическое значение смотрите в телеметрии.</li>
+      </ul>
+      <!-- Поля модели (EU/EI/UK/UH/ED/MT/UO/HV) и профили в SP0 неактивны —
+           скрыты. Элементы оставлены в DOM, чтобы JS блока (modApply/onCfg/
+           modFreeze) не падал на $('euR') и т.п. -->
+      <div style="display:none">
+        <label class="f">EU, мс <b id="euV">355</b><input type="range" id="euR" min="200" max="500" step="5" value="355"></label>
+        <label class="f">EI, мс <b id="eiV">355</b><input type="range" id="eiR" min="200" max="500" step="5" value="355"></label>
+        <label class="f">UK, ‰ <b id="ukV">1480</b><input type="range" id="ukR" min="1300" max="1700" step="5" value="1480"></label>
+        <label class="f">UH, дВ <b id="uhV">600</b><input type="range" id="uhR" min="400" max="800" step="5" value="600"></label>
+        <label class="f">ED<select id="edS" style="width:100%"><option value="0">ED0</option><option value="1" selected>ED1</option></select></label>
+        <label class="f">MT<select id="mtS" style="width:100%"><option value="0">MT0</option><option value="1">MT1</option></select></label>
+        <label class="f">UO<select id="uoS" style="width:100%"><option value="0">UO0</option><option value="1" selected>UO1</option></select></label>
+        <label class="hint"><input type="checkbox" id="hvChk"> автоперезапуск (HV)</label>
+        <button id="modBase">Профиль: базовый</button>
+        <button id="modBal">Баланс 300</button>
+        <button id="modFast">Быстрый 250</button>
+        <button id="modReset">Сбросить UI</button>
+      </div>
+    </div>
+
+    <div class="card wide" id="huntCard" style="display:none">
+      <div class="chartbar"><h2>Автомат восстановления (HV)</h2><span id="huntMsg" class="hint">профиль из прошивки</span></div>
+      <div class="modgrid">
+        <label class="f">min_rpm <input type="number" id="h0" min="100" max="10000" step="10"></label>
+        <label class="f">stable_ms <input type="number" id="h1" min="0" max="600000" step="100"></label>
+        <label class="f">window_ms <input type="number" id="h2" min="100" max="3600000" step="100"></label>
+        <label class="f">edges <input type="number" id="h3" min="1" max="100" step="1"></label>
+        <label class="f">peak_err_rpm <input type="number" id="h4" min="0" max="5000" step="10"></label>
+        <label class="f">ramp_down <input type="number" id="h5" min="1" max="1000" step="1"></label>
+        <label class="f">stop_model_rpm <input type="number" id="h6" min="0" max="2000" step="10"></label>
+        <label class="f">stop_enc_rpm <input type="number" id="h7" min="0" max="2000" step="10"></label>
+        <label class="f">stop_duty <input type="number" id="h8" min="0" max="1000" step="1"></label>
+        <label class="f">stop_hold_ms <input type="number" id="h9" min="0" max="60000" step="100"></label>
+        <label class="f">stop_timeout_ms <input type="number" id="h10" min="0" max="3600000" step="100"></label>
+        <label class="f">first_delay_ms <input type="number" id="h11" min="0" max="3600000" step="100"></label>
+        <label class="f">kick_pct <input type="number" id="h12" min="1" max="100" step="1"></label>
+        <label class="f">kick_ms <input type="number" id="h13" min="50" max="60000" step="50"></label>
+        <label class="f">attempts <input type="number" id="h14" min="1" max="10" step="1"></label>
+        <label class="f">retry_pause_ms <input type="number" id="h15" min="0" max="3600000" step="100"></label>
+        <label class="f">restart_timeout_ms <input type="number" id="h16" min="100" max="3600000" step="100"></label>
+        <label class="f">post_start_ms <input type="number" id="h17" min="0" max="3600000" step="100"></label>
+        <label class="f">restart_limit <input type="number" id="h18" min="1" max="16" step="1"></label>
+        <label class="f">restart_window_ms <input type="number" id="h19" min="0" max="3600000" step="100"></label>
+        <label class="f">restart_i_pct <input type="number" id="h20" min="1" max="200" step="1"></label>
+      </div>
+      <label class="hint" style="display:flex;gap:8px;align-items:center;margin:8px 0">
+        <input type="checkbox" id="h21"> HV — автомат включён
+      </label>
+      <div class="btns">
+        <button class="pri" id="huntGet">Прочитать</button>
+        <button class="pri" id="huntApply">Применить</button>
+        <button id="huntSave">Сохранить в Flash</button>
+        <button id="huntReset">Заводской профиль</button>
+      </div>
+    </div>
+
+    <div class="card wide">
       <div class="chartbar">
         <h2>Зоны ПИД</h2>
         <button id="zdBtn">Выгрузить</button>
@@ -722,34 +893,28 @@ ul.legend b{color:#c9d4e2;min-width:24px;font-weight:600;flex:0 0 auto}
         <thead><tr><th>#</th><th>об/мин</th><th>Kp</th><th>Ki</th><th>Kd</th></tr></thead>
         <tbody></tbody>
       </table>
-      <p class="hint">Адаптивные коэффициенты по зонам оборотов. Kp, Ki, Kd — 0..5000; об/мин узла — 50..12000, значения выстраиваются по возрастанию. ZD приходит отдельной строкой и телеметрию не сбивает.</p>
+      <p class="hint">Адаптивные коэффициенты по зонам оборотов. Kp, Ki, Kd — 0..10000; об/мин узла — 50..20000, значения выстраиваются по возрастанию. ZD приходит отдельной строкой и телеметрию не сбивает.</p>
     </div>
 
-        <div class="card wide">
-      <h2>Автонастройка</h2>
-      <div class="btns">
-        <button class="pri" id="calAt">Старт AT</button>
-        <button id="calAx">Стоп AX</button>
-        <button id="calRep">Отчёт AR</button>
-        <button id="calAs">Сохранить AS</button>
-      </div>
-      <div id="calSt" class="hint">—</div>
-      <pre id="calOut">—</pre>
-    </div>
+    <!-- Карточка «Автонастройка» удалена: команды AT/AX/AR/AS в облегчённой
+         SP0-прошивке не поддерживаются (автонастройка убрана). -->
 
     <div class="card wide">
       <h2>Терминал</h2>
       <div class="btns">
         <input type="text" id="termIn" placeholder="команда, например KP300" autocomplete="off" style="flex:1 1 200px;min-width:0">
         <button class="pri" id="termGo">Отправить</button>
+        <button id="erBtn" title="ER — дамп счётчиков умного ресинка 0/360">ER</button>
         <button id="csvBtn">Записать CSV</button>
+        <button id="fastBtn" title="быстрый след срыва: 32 отсчёта по ~2.2 мс">Срыв</button>
         <select id="pollRate" title="период опроса STM32" style="font:inherit;color:var(--txt);background:#1d2530;border:1px solid var(--line);border-radius:9px;padding:8px 10px">
           <option value="300">опрос 300 мс</option>
+          <option value="200">опрос 200 мс</option>
           <option value="150">опрос 150 мс</option>
-          <option value="100">опрос 100 мс</option>
         </select>
       </div>
       <pre id="termOut">—</pre>
+      <pre id="erOut" title="последний ответ на ER">ER: —</pre>
     </div>
 
     <div class="card wide">
@@ -759,6 +924,7 @@ ul.legend b{color:#c9d4e2;min-width:24px;font-weight:600;flex:0 0 auto}
           <button data-series="rpm">Обороты</button>
           <button data-series="cur">Ток</button>
           <button data-series="both">Оба</button>
+          <button data-series="all">Все</button>
         </div>
         <button id="pauseBtn">Пауза</button>
         <label class="sw"><input type="checkbox" id="grRun" checked><span></span></label>
@@ -782,6 +948,7 @@ ul.legend b{color:#c9d4e2;min-width:24px;font-weight:600;flex:0 0 auto}
         <label class="f">FR<input type="number" id="fr" min="1" max="4" step="1"></label>
         <label class="f">FD<input type="number" id="fd" min="1" max="4" step="1"></label>
         <label class="f">SL<input type="number" id="sl" min="1" max="32" step="1"></label>
+        <label class="f">EW, мкс<input type="number" id="ew" min="1000" max="60000" step="1000" placeholder="6000"></label>
         <label class="f">BT, мс<input type="number" id="bt" min="0" max="5000" step="100"></label>
         <label class="f">CP<input type="number" id="cp" min="1" max="5000" step="1"></label>
         <label class="f">CI<input type="number" id="ci" min="0" max="5000" step="1"></label>
@@ -798,6 +965,7 @@ ul.legend b{color:#c9d4e2;min-width:24px;font-weight:600;flex:0 0 auto}
         <li><b>FR</b> — 1..4; больше — сильнее сглаживает обороты, больше запаздывание.</li>
         <li><b>FD</b> — 1..4; больше — сильнее сглаживает D, меньше реакция на шум.</li>
         <li><b>SL</b> — 1..32; больше — реже пересчёт контура: медленнее, но устойчивее; заводское 16.</li>
+        <li><b>EW</b> — 1000..60000 мкс; окно усреднения периода энкодера (RAM, после сброса 6000). Меньше — быстрее реакция, больше — глаже.</li>
         <li><b>BT</b> — 0 или 100..5000 мс; больше — дольше держит 1,6× тока при набросе; 1..99 не принимается.</li>
         <li><b>CP</b> — 1..5000; больше — жёстче держит ток, но склоннее к раскачке.</li>
         <li><b>CI</b> — 0..5000; больше — быстрее убирает ошибку, но склоннее к перерегулированию.</li>
@@ -819,20 +987,7 @@ ul.legend b{color:#c9d4e2;min-width:24px;font-weight:600;flex:0 0 auto}
       </div>
       <p class="hint">WE0 выключает телеметрию и команды по Wi-Fi до перезагрузки STM32 — панель перестанет получать кадры.</p>
 
-      <h3 style="margin:16px 0 8px">Модель (SP1/SP2)</h3>
-      <div class="form form4">
-        <label class="f">MK, ‰<input type="number" id="mk" min="0" max="2000" step="10" value="400"></label>
-        <label class="f">MI, ‰<input type="number" id="mi" min="0" max="2000" step="10" value="100"></label>
-        <label class="f">MD, ‰<input type="number" id="md" min="0" max="2000" step="10" value="0"></label>
-        <label class="f">Таблица kФ<select id="mt" style="font:inherit;width:100%;color:var(--txt);background:#1d2530;border:1px solid var(--line);border-radius:9px;padding:8px 10px"><option value="1" selected>Калиброванная</option><option value="0">Заводская (×0.9)</option></select></label>
-      </div>
-      <div class="tgl">MF — заморозить est_scale<label class="sw"><input type="checkbox" id="mf" checked><span></span></label></div>
-      <div class="tgl">MR — ripple не трогает kp/kd<label class="sw"><input type="checkbox" id="mr" checked><span></span></label></div>
-      <div class="tgl">MQ — без прямой связи по току<label class="sw"><input type="checkbox" id="mq" checked><span></span></label></div>
-      <div class="btns" style="margin-top:8px">
-        <button class="pri" id="modelGo">Применить модельные</button>
-      </div>
-      <p class="hint">MK/MI/MD — промилле от базовых (1000 = штатно). Для P-only: 250/0/0; под нагрузкой обороты просядут — это ожидаемо. MF/MR/MQ — 1 = заморозка/отключение. MT — таблица kФ: калиброванная из Flash или заводская с масштабом 0.900.</p>
+      <!-- Секция «Модель (SP1/SP2)» удалена: MK/MI/MD/MT/MF/MR/MQ в SP0 нет. -->
     </details>
 
     <details>
@@ -852,14 +1007,15 @@ ul.legend b{color:#c9d4e2;min-width:24px;font-weight:600;flex:0 0 auto}
 <script>
 var $=function(i){return document.getElementById(i)};
 /* Калибровка тока: 1 А = 4095 * R * G / 3.3 отсчётов.
-   По умолчанию — шунт 0.082 Ом и усиление ACPL-C790 8.2 (Core/Inc/mc.h,
+   По умолчанию — шунт 0.082 Ом и усиление AMC1300 8.2 (Core/Inc/mc.h,
    I_CNT_PER_A = 834). Свои значения хранятся в браузере. */
 var SHUNT=0.082, GAIN=8.2;
 function icnt(){ return 4095*SHUNT*GAIN/3.3; }
 function csvq(v){ v=(v===undefined||v===null)?'':String(v); return /[",\n\r]/.test(v)?'"'+v.replace(/"/g,'""')+'"':v; }
-var TRIP=['норма','перегрузка','пик тока','тепловая I\u00B2t','энкодер','разгон','стоянка под током','датчик тока','обрыв якоря','потеря связи','watchdog','аппаратный BKIN'];
+var TRIP=['норма','перегрузка','пик тока','тепловая I\u00B2t','энкодер','разгон','стоянка под током','датчик тока','обрыв якоря','потеря связи','watchdog','аппаратный BKIN','останов SP1'];
 var PROT=['0 · мягкий','1 · отладка','2 · ТЕСТ','3 · тяговый'];
 var ON_SW=['кнопка','ON','OF'];
+var DST=['ВЫКЛ','СТАРТ','РАЗГОН','РАБОТА','ЗАКЛИН.','АВТОСТОП'];
 var st=null, hist=[], logs=[], chartT=0, lastCl='', lastUp=0, lastOn=false;
 var armed=null;   /* последнее известное состояние защёлки UL */
 var WIN_MS=60000, series='both', paused=false;
@@ -877,27 +1033,94 @@ function addLog(s){
   $('log').textContent=logs.join('\n');
 }
 
+/* --- Отправка команд ---------------------------------------------------
+   ESP8266 обслуживает HTTP-запросы по одному. Кнопка «Применить» шлёт
+   сразу 5–7 команд; такая пачка обгоняла сервер, часть запросов терялась,
+   и окно показывало старое значение — «то запишется, то нет». Теперь
+   команды уходят строго по одной, с паузой на закрытие соединения, и
+   каждая подтверждается ответом 200. Пока очередь не пуста, опрос
+   телеметрии стоит: до записи ему всё равно нечего показать нового. */
+var cmdQ=[], cmdOn=false;
+
 function cmd(c){
-  /* O-кадры (осциллограф) уходят только по USB: в мост Wi-Fi прошивка их не
-     отдаёт вовсе. Включив 'o' через панель, мы просто перестанем получать
+  /* O-кадры (осциллограф) уходят только по USB: в мост Wi-Fi прошивка их
+     не отдаёт вовсе. Включив 'o' через панель, мы просто перестанем получать
      телеметрию — поэтому не отправляем и говорим об этом в журнале. */
   if(c==='o'){
     addLog('\u2715 o: O-кадры идут только по USB, через Wi-Fi панель ослепнет');
     return Promise.resolve(false);
   }
-  var tries=0;
   return new Promise(function(done){
-    function go(){
-      fetch('/api/cmd?c='+encodeURIComponent(c),{cache:'no-store'}).then(function(r){
-        if(!r.ok) throw 0;
-        addLog('\u2192 '+c); done(true);
-      }).catch(function(){
-        if(++tries<3) setTimeout(go,250);
-        else { addLog('\u2715 '+c+' — нет связи'); done(false); }
-      });
-    }
-    go();
+    cmdQ.push({c:c, done:done, tries:0});
+    cmdPump();
   });
+}
+
+function cmdPump(){
+  if(cmdOn || !cmdQ.length) return;
+  var it=cmdQ[0], fired=false;
+  cmdOn=true;
+  var tmo=setTimeout(function(){ done(false); },4000);
+  function done(ok){
+    if(fired) return;
+    fired=true; clearTimeout(tmo);
+    if(ok){
+      addLog('\u2192 '+it.c);
+      cmdQ.shift(); cmdOn=false; it.done(true);
+      setTimeout(cmdPump,40);
+      return;
+    }
+    if(++it.tries<3){ cmdOn=false; setTimeout(cmdPump,300); return; }
+    addLog('\u2715 '+it.c+' — нет связи');
+    cmdQ.shift(); cmdOn=false; it.done(false);
+    setTimeout(cmdPump,40);
+  }
+  fetch('/api/cmd?c='+encodeURIComponent(it.c),{cache:'no-store'}).then(function(r){
+    if(!r.ok) throw 0;
+    done(true);
+  }).catch(function(){ done(false); });
+}
+
+/* --- Запись из окошечек с проверкой -----------------------------------
+   После «Применить» панель смотрит на кадр телеметрии: что не дошло —
+   повторяется один раз, и только потом в журнал уходит «не принято».
+   Окно само покажет фактическое значение из платы. */
+function gf(k){ return function(j){ return j[k]; }; }
+
+function whenIdle(cb){
+  if(cmdOn || cmdQ.length){ setTimeout(function(){ whenIdle(cb); },60); return; }
+  cb();
+}
+
+function commit(list){
+  var items=[];
+  for(var i=0;i<list.length;i++){
+    if(!list[i] || !list[i].c) continue;
+    items.push(list[i]);
+    cmd(list[i].c);
+  }
+  if(!items.length) return;
+  whenIdle(function(){ setTimeout(function(){ checkCommit(items,0); },700); });
+}
+
+function checkCommit(items,again){
+  if(!st) return;
+  var bad=[], nm=[];
+  for(var i=0;i<items.length;i++){
+    var it=items[i];
+    if(!it.get) continue;
+    var cur=it.get(st);
+    if(cur===undefined) continue;
+    if(Math.abs(cur-it.want)>(it.tol||0)){ bad.push(it); nm.push(it.c); }
+  }
+  if(!bad.length) return;
+  if(again===0){
+    addLog('\u21bb не принято: '+nm.join(', ')+' — повтор');
+    for(var k=0;k<bad.length;k++) cmd(bad[k].c);
+    whenIdle(function(){ setTimeout(function(){ checkCommit(bad,1); },700); });
+  } else {
+    addLog('\u2715 не принято: '+nm.join(', '));
+  }
 }
 
 $('armBtn').onclick=function(){ cmd(armed?'UL0':'UL1'); };
@@ -922,7 +1145,7 @@ document.addEventListener('click',function(e){
 document.addEventListener('change',function(e){
   var t=e.target, key=t.dataset.on;
   if(!key) return;
-  var pairs={tl:['TL0','TL1'],te:['TE0','TE1'],me:['ME0','ME1'],hw:['HW0','HW1'],auto:['m','a'],rip:['s','r']};
+  var pairs={tl:['TL0','TL1'],te:['TE0','TE1'],me:['ME0','ME1'],hw:['HW0','HW1'],ep:['EP0','EP1'],auto:['m','a'],rip:['s','r']};
   var p=pairs[key];
   if(p) cmd(p[t.checked?1:0]);
 });
@@ -933,44 +1156,125 @@ function link(ok,txt){
 
 /* Флаг от перекрытия запросов: при опросе 100 мс медленный ответ Wi-Fi
    иначе запускает второй fetch поверх первого и копит очередь. */
+function diagNow(){
+  return (window.performance && performance.now) ? performance.now() : Date.now();
+}
 var pollBusy=false;
+var pollRid=0, pollCurRid='';   /* 2.99: rid каждого fetch для CSV */
 async function poll(){
   if(pollBusy) return;
+  if(cmdOn) return;          /* идёт запись — не отнимаем у сервера соединение */
   pollBusy=true;
+  var pCtl=null, pTmo=null;
+  var h='', age='', dur=null, headMs=null;
+  var bodyFirst=null, bodyLast=null, bodyBytes=0, contentLen=null;
+  var phase='fetch';
+  var t0=diagNow();
+  var rid=++pollRid; pollCurRid=rid;
   try{
-    var r=await fetch('/api/data',{cache:'no-store'});
-    var h=r.headers.get('X-Stm')||'none';
-    var age=parseInt(r.headers.get('X-Frame-Age')||'0',10)||0;
-    var j=JSON.parse(await r.text());
+    var pOpts={cache:'no-store'};
+    if(window.AbortController){
+      pCtl=new AbortController();
+      pOpts.signal=pCtl.signal;
+      pTmo=setTimeout(function(){ pCtl.abort(); }, 3000);
+    }
+    var r=await fetch('/api/data?rid='+rid,pOpts);
+    phase='body';
+    headMs=Math.round(diagNow()-t0);
+    h=r.headers.get('X-Stm')||'none';
+    age=parseInt(r.headers.get('X-Frame-Age')||'0',10)||0;
+    var clHdr=r.headers.get('Content-Length');
+    contentLen=(clHdr!==null && clHdr!=='')?parseInt(clHdr,10):null;
+    /* Тело читаем потоково, чтобы поймать первый/последний байт и
+       получить частичные байты при AbortError/обрыве посередине. */
+    var txt='';
+    if(r.body && r.body.getReader && window.TextDecoder){
+      var reader=r.body.getReader(), dec=new TextDecoder();
+      for(;;){
+        var ch=await reader.read();
+        if(ch.done) break;
+        if(ch.value && ch.value.length){
+          if(bodyFirst===null) bodyFirst=Math.round(diagNow()-t0);
+          bodyBytes+=ch.value.length;
+          bodyLast=Math.round(diagNow()-t0);
+          txt+=dec.decode(ch.value,{stream:true});
+        }
+      }
+      txt+=dec.decode();
+    } else {
+      txt=await r.text();
+      bodyFirst=bodyLast=Math.round(diagNow()-t0);
+      bodyBytes=txt.length;
+    }
+    dur=Math.round(diagNow()-t0);
+    bodyFirst=(bodyFirst!==null)?bodyFirst:-1;
+    bodyLast=(bodyLast!==null)?bodyLast:-1;
+    phase='json';
+    var j=JSON.parse(txt);
+    phase='process';
+    if(j && j.cfg){ csvEvt('aux_cfg',dur,h,age,headMs,bodyFirst,bodyLast,bodyBytes,contentLen); window.cfg=j.cfg; if(window.onCfg) window.onCfg(j.cfg); return; }
+    if(j && j.hg){ csvEvt('aux_hg',dur,h,age,headMs,bodyFirst,bodyLast,bodyBytes,contentLen); window.hg=j.hg; if(window.onHg) window.onHg(j); return; }
+    if(j && j.lt){ csvEvt('aux_lt',dur,h,age,headMs,bodyFirst,bodyLast,bodyBytes,contentLen); window.lt=j.lt; window.lcn=(j.lcn!==undefined?j.lcn:window.lcn); return; }
+    if(j && (j.fta || j.ftb)){
+      csvEvt('aux_fast',dur,h,age,headMs,bodyFirst,bodyLast,bodyBytes,contentLen);
+      if(j.fs!==undefined && j.fs!==window.fastSeq){ window.fastSeq=j.fs; window.fastRows=[]; window.fastGotA=false; window.fastGotB=false; }
+      if(!window.fastRows) window.fastRows=[];
+      if(j.fta && !window.fastGotA){ window.fastRows=window.fastRows.concat(j.fta); window.fastGotA=true; }
+      if(j.ftb && !window.fastGotB){ window.fastRows=window.fastRows.concat(j.ftb); window.fastGotB=true; }
+      var fb=$('fastBtn'); if(fb){ fb.textContent=(window.fastGotA&&window.fastGotB)?'Скачать срыв':'Срыв'; if(window.fastGotA) fb.classList.add('on'); }
+      link(true,'STM32: онлайн'); dim(false);
+      termLog('след срыва: '+(j.fta?j.fta.length:0)+(j.ftb?('/'+j.ftb.length):'')+' отсч.');
+      return;
+    }
     if(!j || j.rpm===undefined){
       dim(true);
       link(false, h==='stale'?('STM32: молчит '+Math.round(age/1000)+' с'):'STM32: нет кадров');
+      csvEvt('noframe', dur, h, age, headMs, bodyFirst, bodyLast, bodyBytes, contentLen);
       return;
     }
     st=j; render(j);
+    if(window.modFreeze) window.modFreeze(j.on);
+    if($('modInd')) $('modInd').textContent='состояние интегратора '+modFmt(j.sint,0)+' · ограничение тока '+modFmt(j.cls/icnt(),2)+' А';
+    /* Авто-запрос CG при первом кадре убран: команды CG в SP0 нет. */
     if($('calSt')&&j.cal!==undefined){ $('calSt').textContent='калибровка: '+j.cal+' · точка '+(j.calpt!==undefined?j.calpt:'—')+' · цель '+(j.cali!==undefined?j.cali:'—')+' мА'+(j.calpass?' · PASS':'')+' · ток '+(j.cur!==undefined?(j.cur/icnt()).toFixed(2):'—')+' А'+(j.calwhy?' · why '+j.calwhy:'')+(j.sok?' · AS сохранено':''); }
     if(csvOn && csvRows.length<20000){
       var ic0=icnt();
+      var evt=(h==='ok')?'ok':'stale';
       /* В каждой строке не только данные, но и действующие настройки:
          по ним видно, при каких фильтрах и порогах шла запись. */
-      csvRows.push([(Date.now()/1000).toFixed(2), j.rpm, j.rpm_set,
-        (j.cur/ic0).toFixed(3), (j.rms/ic0).toFixed(3),
-        (j.duty/10).toFixed(1), j.mv, (j.mv*j.cur/ic0).toFixed(1), j.trip,
+csvRows.push([(Date.now()/1000).toFixed(2), j.rpm, j.rpm_set,
+(j.renc!==undefined?j.renc:''),
+(j.cur/ic0).toFixed(3), (j.rms/ic0).toFixed(3),
+        (j.duty/10).toFixed(1), j.trip,
         (j.iref/ic0).toFixed(3), (j.cl/ic0).toFixed(2),
         j.limit, j.bst, j.pot, j.on, j.ul, j.prot, j.tq, j.ol, j.auto,
-        j.kpu, j.kiu, j.kdu,
-        j.eg, j.eok, j.esp, j.eduty, j.ovr,
-        j.fr, j.fd, j.sl, j.ss, j.ru, j.rd, j.uv, j.bt,
+        j.kpu, j.kiu, j.kdu, j.kpm, j.kdm,
+        j.bk, j.bki, j.bkd,
         j.cikp, j.ciki,
+        (j.th!==undefined?(j.th/10).toFixed(1):''), (j.rr!==undefined?j.rr:''), (j.pl!==undefined?j.pl:''), (j.thp!==undefined?(j.thp/10).toFixed(0):''), (j.thf!==undefined?j.thf:''), (j.tht!==undefined?j.tht:''), (j.thi!==undefined?j.thi:''),
+        j.eg, j.eok, (j.ew!==undefined?j.ew:''), (j.eper!==undefined?j.eper:''), (j.eage!==undefined?j.eage:''), (j.emed!==undefined?j.emed:''), (j.eglt!==undefined?j.eglt:''), (j.egls!==undefined?j.egls:''), (j.eglw!==undefined?j.eglw:''), (j.egla!==undefined?j.egla:''), (j.ereason!==undefined?j.ereason:''), j.esp, j.eduty, j.ovr,
+        j.fr, j.fd, j.sl, j.ss, j.ru, j.rd, j.bt,
         (j.cls/ic0).toFixed(2), (j.cn/ic0).toFixed(2),
         j.tcap, j.tband, j.tdz, j.trate,
         (j.timax/ic0).toFixed(2), (j.tfloor/ic0).toFixed(2), j.thold,
-        j.kp, j.ki, j.kd, (j.tqp!==undefined?j.tqp:''), lastUp, (j.on_sw!==undefined?j.on_sw:''), (j.tg!==undefined?j.tg:''), (j.rmp!==undefined?j.rmp:''), (j.rs!==undefined?j.rs:''), (j.rn!==undefined?j.rn:''), (j.ht!==undefined?j.ht:''), (j.uav!==undefined?j.uav:''), (j.uav!==undefined?(j.iav/ic0).toFixed(2):''), (j.wav!==undefined?j.wav:''), (j.west!==undefined?j.west:''), (j.ksc!==undefined?(j.ksc/1000).toFixed(3):''), (j.sp!==undefined?j.sp:''), (j.st!==undefined?j.st:''), (j.swant!==undefined?(j.swant/ic0).toFixed(3):''), (j.sint!==undefined?j.sint:''), (j.wp!==undefined?(j.wp/ic0).toFixed(3):''), (j.ff!==undefined?(j.ff/ic0).toFixed(3):''), (j.tfr!==undefined?j.tfr:''), (j.uok!==undefined?j.uok:''), (j.ubs!==undefined?j.ubs:''), (j.wtx!==undefined?j.wtx:''), (j.wdr!==undefined?j.wdr:''), (j.cal!==undefined?j.cal:''), (j.cali!==undefined?j.cali:''), (j.calpt!==undefined?j.calpt:''), (j.calpass!==undefined?j.calpass:''), (j.calwhy!==undefined?j.calwhy:''), csvq(j.kl||''), csvq(lastCl)].join(',')+'\n');
+        j.kp, j.ki, j.kd, (j.tqp!==undefined?j.tqp:''), lastUp, (j.on_sw!==undefined?j.on_sw:''), (j.tg!==undefined?j.tg:''), (j.rmp!==undefined?j.rmp:''), (j.rs!==undefined?j.rs:''), (j.rn!==undefined?j.rn:''), (j.ht!==undefined?j.ht:''), (j.soft!==undefined?j.soft:''), (j.ecnt!==undefined?j.ecnt:''), csvq(j.mfw||''), (j.swant!==undefined?(j.swant/ic0).toFixed(3):''), (j.sint!==undefined?j.sint:''), (j.wp!==undefined?(j.wp/ic0).toFixed(3):''), (j.ff!==undefined?(j.ff/ic0).toFixed(3):''), (j.tfr!==undefined?j.tfr:''), (j.uok!==undefined?j.uok:''), (j.ubs!==undefined?j.ubs:''), (j.wtx!==undefined?j.wtx:''), (j.wdr!==undefined?j.wdr:''), (j.tfo!==undefined?j.tfo:''), (j.won!==undefined?j.won:''), (j.wrx!==undefined?j.wrx:''), (j.nc!==undefined?j.nc:''), (j.nt!==undefined?j.nt:''), (j.nm!==undefined?j.nm:''), csvq(j.kl||''), csvq(lastCl)].concat(diagCols(evt,dur,h,age,headMs,bodyFirst,bodyLast,bodyBytes,contentLen)).concat([(j.aang!==undefined?j.aang:''),(j.arpm!==undefined?j.arpm:''),(j.arev!==undefined?j.arev:''),(j.aok!==undefined?j.aok:''),(j.araw!==undefined?j.araw:''),(j.aage!==undefined?j.aage:''),(j.amov!==undefined?j.amov:''),(j.amin!==undefined?j.amin:''),(j.amax!==undefined?j.amax:''),(j.esrc!==undefined?j.esrc:''),(j.stk!==undefined?j.stk:''),(j.pblk!==undefined?j.pblk:''),(j.agl!==undefined?j.agl:''),(j.ars!==undefined?j.ars:''),(j.arc!==undefined?j.arc:''),(j.amd!==undefined?j.amd:''),(j.anr!==undefined?j.anr:''),(j.ef!==undefined?j.ef:''),(j.dsu!==undefined?j.dsu:''),(j.dsd!==undefined?j.dsd:''),(j.dr!==undefined?j.dr:''),(j.dst!==undefined?j.dst:''),(j.ftg!==undefined?j.ftg:''),(j.ftv!==undefined?j.ftv:''),(j.fper!==undefined?j.fper:''),(j.fta!==undefined?j.fta:''),(j.ipl!==undefined?j.ipl:''),(j.iid!==undefined?j.iid:''),(j.stm!==undefined?j.stm:''),(j.ase!==undefined?j.ase:''),(j.asm!==undefined?j.asm:''),(j.srs!==undefined?j.srs:''),(j.dfl!==undefined?j.dfl:''),'']).join(',')+'\n');
     }
+    else csvOverflow();
     if(h==='ok'){ link(true,'STM32: онлайн'); dim(false); pushHist(j); }
     else { link(false,'STM32: молчит '+Math.round(age/1000)+' с'); dim(true); }
-  }catch(e){ dim(true); link(false,'STM32: нет связи'); }
-  finally{ pollBusy=false; }
+  }catch(e){
+    dim(true);
+    var an=(e&&e.name)||'';
+    link(false, an === 'AbortError' ? 'HTTP: таймаут' : 'STM32: нет связи');
+    var dd=dur!==null ? dur : Math.round(diagNow()-t0);
+    var evt=an==='AbortError' ? 'abort' :
+            an==='SyntaxError' ? 'json' :
+            phase==='process' ? 'clienterr' : 'neterr';
+    csvEvt(evt, dd, h, age, headMs,
+           (bodyFirst!==null)?bodyFirst:-1, (bodyLast!==null)?bodyLast:-1,
+           bodyBytes, contentLen);
+  }
+  finally{ if(pTmo) clearTimeout(pTmo); pollBusy=false; }
 }
 
 function dim(on){
@@ -1017,32 +1321,20 @@ function render(j){
      шкала остаётся от PWM_MAX, как было. */
   var dlm=(j.dl!==undefined?j.dl:0);
   bar('dBar', dlm>0 ? (j.duty/(dlm*10)*100) : (j.duty/9));
-  $('mv').textContent=j.mv+' В';
-  /* Мощность считаем по средним: P = Uср × Iср. RMS тока даёт нагрев обмотки,
-     а не мощность из шины. */
-  var pwr=j.mv*amp;
-  $('pwr').textContent=(pwr>=100?Math.round(pwr):pwr.toFixed(1))+' Вт';
+  if(j.th!==undefined){
+    var tC=j.th/10;
+    $('thC').textContent=tC.toFixed(1);
+    var tp=(j.thp!==undefined?j.thp/10:0);
+    $('thPct').textContent=tp.toFixed(0)+' %';
+    bar('thBar', tp);
+    $('thC').style.color=tC>=130?'var(--bad)':(tC>=90?'var(--warn)':'');
+    if(j.rr!==undefined) $('thR').textContent=(j.rr/1000).toFixed(2)+' Ом';
+    if(j.pl!==undefined) $('thP').textContent=j.pl+' Вт';
+  }
   $('rpmNow').textContent=j.rpm+' об/мин';
   $('curNow').textContent=amp.toFixed(2)+' А';
-
-  /* Калибровочное окно прошивки: средние за 1 с и признак того, что режим
-     установился. Нужно для снятия точек U/I/обороты при подгонке модели. */
-  if(j.uav!==undefined){
-    $('uav').textContent=j.uav+' В';
-    $('iav').textContent=(j.iav/ic).toFixed(2)+' А';
-    $('wav').textContent=j.wav+' об/мин';
-    if(j.west!==undefined){
-      $('west').textContent=j.west+' об/мин';
-      var dw=j.west-j.rpm;
-      setTxt('werr', (dw>0?'+':'')+Math.round(dw)+' об/мин', Math.abs(dw)<250?'v-ok':'v-warn');
-      if(j.ksc!==undefined) $('ksc').textContent=(j.ksc/1000).toFixed(3);
-      if(j.sp!==undefined) $('spv').textContent=(j.sps===2?'авто: ':'')+(j.sp?'модель':'датчик');
-    }
-    setTxt('stv', j.st?'установилось':'переходный', j.st?'v-ok':'v-warn');
-  }
-
   lastOn=!!j.on;
-  setTxt('sOn',(j.on?'ВКЛ':'ВЫКЛ')+' · '+(ON_SW[j.on_sw]||'—'), j.on?'v-ok':'v-bad');
+  setTxt('sOn',(j.on?'ВКЛ':'ВЫКЛ')+' · '+(ON_SW[j.on_sw]||'—')+(j.dr?(' · курок: '+(DST[j.dst]||('код '+j.dst))):''), j.on?'v-ok':'v-bad');
   if(j.ad!==undefined) setTxt('sAd',(j.ad/1000).toFixed(1)+' с');
   /* UL нет в старых прошивках: тогда просто не показываем и не блокируем кнопки */
   var ul=(typeof j.ul==='number')?j.ul:null;
@@ -1057,6 +1349,33 @@ function render(j){
   setTxt('sTeMe',(j.te?'TE вкл':'TE выкл')+' / '+(j.me?'ME вкл':'ME выкл'), (j.te&&j.me)?'v-ok':'');
   setTxt('sAuto',(j.auto?'авто':'ручной')+(j.rip?' · пульсации':''), j.auto?'v-ok':'');
   setTxt('sVs', j.vs?('RV '+j.vr):'потенциометр', j.vs?'v-warn':'');
+  /* Версия STM32 приходит в кадре (mfw), версия ESP — своя константа,
+     её панель берёт из /api/info. Обе стоят рядом в «Состоянии». */
+  if(j.mfw && $('sFwStm')) $('sFwStm').textContent=j.mfw;
+  /* --- Диагностика энкодера ------------------------------------------- */
+  if($('encRpm')) $('encRpm').textContent=(j.rpm!==undefined?j.rpm:'—')+' / '+(j.renc!==undefined?j.renc:'—');
+  if($('encEok')) $('encEok').textContent=(j.eok!==undefined?j.eok:'—');
+  if($('encEg'))  $('encEg').textContent=(j.eg!==undefined?j.eg:'—');
+  if($('encEsp')) $('encEsp').textContent=(j.esp!==undefined?j.esp:'—');
+  if($('encDuty'))$('encDuty').textContent=(j.eduty!==undefined?j.eduty:'—');
+  if($('encCnt')) $('encCnt').textContent=(j.ecnt!==undefined?j.ecnt:'—');
+  if($('encPer')) $('encPer').textContent=(j.eper!==undefined?j.eper:'—')+' мкс';
+  if($('encAge')) $('encAge').textContent=(j.eage!==undefined?j.eage:'—')+' мкс';
+  if($('encMed')) $('encMed').textContent=(j.emed?'ДА':'—');
+  if($('encGl'))  $('encGl').textContent='т'+(j.eglt||0)+' к'+(j.egls||0)+' ш'+(j.eglw||0)+' а'+(j.egla||0);
+  if($('encFrFd'))$('encFrFd').textContent=(j.fr!==undefined?j.fr:'—')+' / '+(j.fd!==undefined?j.fd:'—')+' / '+(j.ew!==undefined?j.ew:'—');
+  if($('encTrip')){
+    var er=(j.trip===4)?('TRIP_ENC'+(j.ereason===1?' · обрыв':(j.ereason===2?' · залипание':(j.ereason===3?' · пуск не подтв.':'')))):'—';
+    setTxt('encTrip', er, (j.trip===4)?'v-warn':'v-ok');
+  }
+  if($('encLog')){
+    window.encLogN=(window.encLogN||0)+1;
+    if(window.encLogN%10===0){
+      var l=new Date().toLocaleTimeString().slice(0,8)+' eok '+(j.eok||0)+' eg '+(j.eg||0)+' esp '+(j.esp||0)+' eduty '+(j.eduty||0)+' eper '+(j.eper||0)+' eage '+(j.eage||0)+' med '+(j.emed?1:0)+' trip '+j.trip+(j.trip===4?(' ('+j.ereason+')'):'');
+      var el=$('encLog'); el.textContent=(l+'\n'+el.textContent).split('\n').slice(0,10).join('\n');
+    }
+  }
+  if(j.mt!==undefined && $('mt')) $('mt').value=String(j.mt);
   setTxt('olState', j.ol?('включён · '+((j.olduty||0)/10).toFixed(1)+' %'):'выключен', j.ol?'v-warn':'');
   if(j.ol) setVal('op', j.olduty);
   setTxt('tqState', j.tq?'включён':'выключен', j.tq?'v-warn':'');
@@ -1073,6 +1392,7 @@ function render(j){
   for(var i=0;i<btns.length;i++) btns[i].classList.toggle('on', +btns[i].dataset.mode===j.prot);
 
   setChk('tl',j.tl); setChk('te',j.te); setChk('me',j.me); setChk('hw',j.hw);
+  if(typeof j.ep==='number') setChk('ep',j.ep);
   if(typeof j.nc==='number') $('nc').checked=!!j.nc;
   if(typeof j.nt==='number') setVal('nt',j.nt);
   if(typeof j.nm==='number') setVal('nm',j.nm);
@@ -1090,7 +1410,7 @@ function render(j){
 
   setVal('kp',j.kpu); setVal('ki',j.kiu); setVal('kd',j.kdu);
   $('pidEff').textContent=j.kp+' / '+j.ki+' / '+j.kd;
-  setVal('ss',j.ss); setVal('ru',j.ru); setVal('rd',j.rd); setVal('uv',j.uv);
+  setVal('ss',j.ss); setVal('ru',j.ru); setVal('rd',j.rd);
   setVal('fr',j.fr); setVal('fd',j.fd); setVal('sl',j.sl);
   setVal('cp',j.cikp); setVal('ci',j.ciki); setVal('bt',j.bt);
   setVal('clv',(j.cls/ic).toFixed(2)); setVal('cnv',(j.cn/ic).toFixed(2));
@@ -1168,8 +1488,8 @@ function drawChart(id,k1,k2,col,colDash,unit,dec,minMax){
 
   var m=minMax;
   for(var i=0;i<pts.length;i++){
-    if(pts[i][k1]>m) m=pts[i][k1];
-    if(k2 && pts[i][k2]>m) m=pts[i][k2];
+    if(pts[i][k1]!==null && pts[i][k1]!==undefined && pts[i][k1]>m) m=pts[i][k1];
+    if(k2 && pts[i][k2]!==null && pts[i][k2]!==undefined && pts[i][k2]>m) m=pts[i][k2];
   }
   m*=1.15;
 
@@ -1178,10 +1498,12 @@ function drawChart(id,k1,k2,col,colDash,unit,dec,minMax){
 
   function trace(key,color,dash){
     g.strokeStyle=color; g.lineWidth=1.6; g.setLineDash(dash?[4,3]:[]);
-    g.beginPath();
+    g.beginPath(); var started=false;
     for(var i=0;i<pts.length;i++){
-      var px=X(pts[i].t), py=Y(pts[i][key]);
-      if(i) g.lineTo(px,py); else g.moveTo(px,py);
+      var v=pts[i][key];
+      if(v===null||v===undefined){ started=false; continue; }
+      var px=X(pts[i].t), py=Y(v);
+      if(started) g.lineTo(px,py); else { g.moveTo(px,py); started=true; }
     }
     g.stroke(); g.setLineDash([]);
   }
@@ -1196,12 +1518,14 @@ function drawChart(id,k1,k2,col,colDash,unit,dec,minMax){
 async function info(){
   try{
     var j=await (await fetch('/api/info',{cache:'no-store'})).json();
+    lastInfo=j; lastInfoMs=diagNow();
     var wifi='Wi-Fi: '+j.mode+' · точка '+j.apip;
-    if(j.mode==='AP+STA') wifi += (j.staip ? (' · сеть '+j.staip) : ' · STA нет связи');
+    if(j.mode==='AP+STA') wifi += (j.staip ? (' · сеть '+j.staip) : (' · STA нет связи'+(j.stacode!==undefined?(' (код '+j.stacode+', попыток '+j.statry+')'):'')));
     if(j.clients) wifi += ' · клиентов '+j.clients;
     if(j.rssi) wifi += ' · '+j.rssi+' dBm';
     $('stWifi').textContent=wifi;
     $('stWifi').className='chip '+(j.sta?'ok':'');
+    if(j.fw && $('sFwEsp')) $('sFwEsp').textContent=j.fw;
     lastCl=j.cl||'';
     lastUp=j.up||0;
     $('cnt').textContent='кадры '+j.frames+' · битых '+j.bad+' · мост '+(j.bridge?'да':'—')+' · команд '+j.cmd+(j.fw?(' · панель '+j.fw):'')+(j.vs?(' · RV '+j.vr):'')+(j.cl?(' · '+j.cl):'');
@@ -1234,11 +1558,14 @@ $('rangeGo').onclick=function(){
   else        { cmd('RH'+h); cmd('RL'+l); }
 };
 $('pidGo').onclick=function(){
-  var kp=+$('kp').value, ki=+$('ki').value, kd=+$('kd').value;
-  if(isNaN(kp)||isNaN(ki)||isNaN(kd)) return;
-  cmd('KP'+Math.max(0,Math.min(5000,Math.round(kp))));
-  cmd('KI'+Math.max(0,Math.min(5000,Math.round(ki))));
-  cmd('KD'+Math.max(0,Math.min(5000,Math.round(kd))));
+  var L=[], v, m=[['kp','KP','kpu'],['ki','KI','kiu'],['kd','KD','kdu']];
+  for(var i=0;i<m.length;i++){
+    v=parseFloat($(m[i][0]).value);
+    if(isNaN(v)) continue;
+    v=Math.max(0,Math.min(10000,Math.round(v)));
+    L.push({c:m[i][1]+v, want:v, get:gf(m[i][2])});
+  }
+  commit(L);
 };
 $('olOn').onclick=function(){ cmd('OL1'); };
 $('olOff').onclick=function(){ cmd('OL0'); };
@@ -1250,28 +1577,31 @@ $('ot').addEventListener('change',function(){ cmd('OT'+(this.checked?1:0)); });
 $('tqOn').onclick=function(){ cmd('TQ1'); };
 $('tqOff').onclick=function(){ cmd('TQ0'); };
 $('tqGo').onclick=function(){
-  var m=[['tc','TC'],['tb','TB'],['tz','TZ'],['tr','TR'],['ts','TS']];
-  for(var i=0;i<m.length;i++){
-    var v=$(m[i][0]).value;
-    if(v!=='') cmd(m[i][1]+v);
+  var L=[], v, n, i;
+  var m=[['tc','TC','tcap'],['tb','TB','tband'],['tz','TZ','tdz'],
+         ['tr','TR','trate'],['ts','TS','thold']];
+  for(i=0;i<m.length;i++){
+    v=parseInt($(m[i][0]).value,10);
+    if(!isNaN(v)) L.push({c:m[i][1]+v, want:v, get:gf(m[i][2])});
   }
   /* TM и TF вводятся в амперах, а прошивка ждёт отсчёты АЦП */
   var tm=parseFloat($('tm').value), tf=parseFloat($('tf').value);
-  if(tm>=0) cmd('TM'+Math.min(3000,Math.round(tm*icnt())));
-  if(tf>=0) cmd('TF'+Math.min(1000,Math.round(tf*icnt())));
+  if(tm>=0){ n=Math.min(3000,Math.round(tm*icnt())); L.push({c:'TM'+n, want:n, get:gf('timax'), tol:2}); }
+  if(tf>=0){ n=Math.min(1000,Math.round(tf*icnt())); L.push({c:'TF'+n, want:n, get:gf('tfloor'), tol:2}); }
+  commit(L);
 };
 
-/* --- зоны: таблица строится под 6 зон прошивки (ZONES_N) --- */
-var ZROWS=6;
+/* --- зоны: таблица строится под 8 зон прошивки (ZONES_N) --- */
+var ZROWS=8;
 (function(){
   var tb=$('ztab').tBodies[0];
   for(var n=0;n<ZROWS;n++){
     var tr=document.createElement('tr');
     tr.innerHTML='<td>'+(n+1)+'</td>'+
-      '<td><input type="number" id="z'+n+'r" min="30" max="12000" step="10"></td>'+
-      '<td><input type="number" id="z'+n+'p" min="0" max="5000" step="1"></td>'+
-      '<td><input type="number" id="z'+n+'i" min="0" max="5000" step="1"></td>'+
-      '<td><input type="number" id="z'+n+'d" min="0" max="5000" step="1"></td>';
+      '<td><input type="number" id="z'+n+'r" min="50" max="20000" step="10"></td>'+
+      '<td><input type="number" id="z'+n+'p" min="0" max="10000" step="1"></td>'+
+      '<td><input type="number" id="z'+n+'i" min="0" max="10000" step="1"></td>'+
+      '<td><input type="number" id="z'+n+'d" min="0" max="10000" step="1"></td>';
     tb.appendChild(tr);
   }
 })();
@@ -1293,9 +1623,11 @@ async function pullZones(){
 }
 
 $('zdBtn').onclick=function(){
-  cmd('ZD');
-  setTimeout(pullZones,500);
-  setTimeout(pullZones,1200);
+  /* ZD теперь идёт очередью: читаем кадр только после того, как он ушёл */
+  cmd('ZD').then(function(){
+    setTimeout(pullZones,500);
+    setTimeout(pullZones,1200);
+  });
 };
 
 /* --- журнал аварий: STM32 отдаёт его на EL, ESP держит кадр, панель
@@ -1319,9 +1651,10 @@ async function pullTlog(){
 }
 
 $('elBtn').onclick=function(){
-  cmd('EL');
-  setTimeout(pullTlog,500);
-  setTimeout(pullTlog,1200);
+  cmd('EL').then(function(){
+    setTimeout(pullTlog,500);
+    setTimeout(pullTlog,1200);
+  });
 };
 $('zGo').onclick=function(){
   for(var n=0;n<ZROWS;n++){
@@ -1334,7 +1667,41 @@ $('zGo').onclick=function(){
 };
 
 /* --- терминал: любые команды из белого списка и запись телеметрии в CSV --- */
-var termLines=[], csvRows=[], csvOn=false;
+var termLines=[], csvRows=[], csvOn=false, csvFullNoted=false;
+var lastInfo=null, lastInfoMs=0;
+/* Диагностика связи (ревью Copilot по docs/76 и 78): к каждой строке CSV
+   добавляются исход и длительность запроса /api/data, X-Stm/X-Frame-Age,
+   время до заголовков и последний снимок /api/info (ESP) с его возрастом.
+   Неудачные fetch пишутся отдельной строкой с пустыми полями телеметрии
+   (evt=abort/json/neterr/noframe); ответы не-телеметрии — aux_cfg/aux_hg/
+   aux_lt/aux_fast. */
+function diagCols(evt,dur,xstm,xage,headMs,bodyFirst,bodyLast,bodyBytes,contentLen){
+  var q=lastInfo||{};
+  function f(k){ return (q[k]!==undefined&&q[k]!==null)?q[k]:''; }
+  function g(v){ return (v!==undefined&&v!==null)?v:''; }
+  return [evt, dur, xstm, xage, f('hreq'), f('frames'), f('fps'), f('bad'),
+          f('gap'), f('gapNow'), f('rssi'), f('clients'), f('up'),
+          lastInfoMs ? Math.round(diagNow()-lastInfoMs) : '',
+          g(headMs), g(bodyFirst), g(bodyLast), g(bodyBytes), g(contentLen),
+          f('sendUs'), f('sendMaxUs'), f('sendSlow'), f('sendLast'), f('sendLen'),
+          f('hcMax'), f('chan'), f('apchan'),
+          pollCurRid, f('sendBytes'), f('sendRid'), f('sendShort'),
+          f('slowRid'), f('slowUs'), f('slowBytes'), f('slowLen'), f('slowAgo')];
+}
+function csvOverflow(){
+  if(csvOn && csvRows.length>=20000 && !csvFullNoted){
+    csvFullNoted=true;
+    termLog('CSV: лимит 20000 строк — запись остановлена, нажмите «Стоп и скачать»');
+  }
+}
+function csvEvt(evt,dur,xstm,xage,headMs,bodyFirst,bodyLast,bodyBytes,contentLen,er){
+  if(!csvOn) return;
+  if(csvRows.length>=20000){ csvOverflow(); return; }
+  var a=new Array(97);
+  for(var k=0;k<97;k++) a[k]='';
+  a[0]=(Date.now()/1000).toFixed(2);
+  csvRows.push(a.concat(diagCols(evt,dur,xstm,xage,headMs,bodyFirst,bodyLast,bodyBytes,contentLen)).concat(['','','','','','','','','','','','','','','','','','','','']).concat([csvq(er||'')]).join(',')+'\n');
+}
 
 function termLog(s){
   termLines.push(new Date().toLocaleTimeString()+'  '+s);
@@ -1347,15 +1714,57 @@ $('termIn').addEventListener('keydown',function(e){
   if(e.key==='Enter') $('termGo').click();
 });
 
-$('termGo').onclick=function(){
+/* ER — отдельный дамп счётчиков ресинка; ловим его по /api/er и
+   показываем в erOut + termOut, не теряя в потоке телеметрии. Если идёт
+   запись CSV, каждый ER пишется отдельной строкой-событием evt=er. */
+var termBusy=false;
+function sleepMs(ms){ return new Promise(function(r){ setTimeout(r,ms); }); }
+async function fetchErSeq(){
+  var r=await fetch('/api/er?t='+Date.now(),{cache:'no-store'});
+  if(!r.ok) throw 0;
+  return parseInt(r.headers.get('X-Er-Seq')||'0',10)||0;
+}
+async function requestEr(){
+  if(termBusy){ termLog('ER: занято, подождите'); return; }
+  termBusy=true;
+  try{
+    var base;
+    try{ base=await fetchErSeq(); }
+    catch(e){ termLog('ER: нет связи с панелью'); return; }
+    var ok=await cmd('ER');
+    if(!ok){ termLog('ER: команда не ушла'); return; }
+    var t0=Date.now();
+    while(Date.now()-t0<2500){
+      await sleepMs(150);
+      try{
+        var r=await fetch('/api/er?t='+Date.now(),{cache:'no-store'});
+        var seq=parseInt(r.headers.get('X-Er-Seq')||'0',10)||0;
+        var txt=await r.text();
+        if(seq>base && txt && txt.charCodeAt(0)===123 && txt.indexOf('"er"')>=0){
+          window.lastEr=txt;
+          if($('erOut')) $('erOut').textContent='ER: '+txt;
+          termLog('ER: '+txt);
+          if(csvOn) csvEvt('er','','','','','','','','',txt);
+          return;
+        }
+      }catch(e){}
+    }
+    termLog('ER: ответа нет — проверь связь/команду');
+  } finally { termBusy=false; }
+}
+var termGo=$('termGo');
+if(termGo) termGo.onclick=function(){
   var v=$('termIn').value.trim();
   if(!v) return;
-  cmd(v); termLog('\u2192 '+v);
   $('termIn').value='';
+  if(v.toUpperCase()==='ER'){ requestEr(); return; }
+  cmd(v); termLog('\u2192 '+v);
 };
+if($('erBtn')) $('erBtn').onclick=requestEr;
 
 $('csvBtn').onclick=function(){
   if(!csvOn){
+    csvFullNoted=false;
     csvOn=true; csvRows=[];
     $('csvBtn').textContent='Стоп и скачать'; $('csvBtn').classList.add('on');
     termLog('запись CSV начата');
@@ -1363,9 +1772,7 @@ $('csvBtn').onclick=function(){
   }
   csvOn=false;
   $('csvBtn').textContent='Записать CSV'; $('csvBtn').classList.remove('on');
-  var head='t,rpm,rpm_set,cur_a,rms_a,duty_pct,mv,p_w,trip,'+
-           'iref_a,cl_cur_a,limit,bst,pot,on,ul,prot,tq,ol,auto,kpu,kiu,kdu,eg,eok,esp,eduty,ovr,'+
-           'fr,fd,sl,ss,ru,rd,uv,bt,cikp,ciki,cl_a,cn_a,tc,tb,tz,tr,tm_a,tf_a,ts,kp,ki,kd,tqp,up,on_sw,tg,rmp,rs,rn,ht,uav,iav_a,wav,west,ksc,sp,st,swant_a,sint,wp_a,ff_a,tfr,uok,ubs,wtx,wdr,cal,cal_target_ma,calpt,calpass,calwhy,kl,cmd\n';
+  var head='t,rpm,rpm_set,renc,cur_a,rms_a,duty_pct,trip,iref_a,cl_a,limit,bst,pot,on,ul,prot,tq,ol,auto,kpu,kiu,kdu,kpm,kdm,bk,bki,bkd,cikp,ciki,th,rr,pl,thp,thf,tht,thi,eg,eok,ew,eper,eage,emed,eglt,egls,eglw,egla,ereason,esp,eduty,ovr,fr,fd,sl,ss,ru,rd,bt,cls_a,cn_a,tcap,tband,tdz,trate,timax_a,tfloor_a,thold,kp,ki,kd,tqp,up,on_sw,tg,rmp,rs,rn,ht,soft,ecnt,mfw,swant_a,sint,wp_a,ff_a,tfr,uok,ubs,wtx,wdr,tfo,won,wrx,nc,nt,nm,kl,cmd,evt,dur_ms,xstm,xage,ehreq,eframes,efps,ebad,egap,egapnow,erssi,eclients,eup,einfo_age_ms,ehead_ms,body_first_ms,body_last_ms,body_bytes,content_len,esend_us,esend_max_us,esend_slow,esend_last,esend_len,ehcmax,echain,echap,rid,esnd_bytes,esnd_rid,esnd_short,slow_rid,slow_us,slow_bytes,slow_len,slow_ago,aang,arpm,arev,aok,araw,aage,amov,amin,amax,esrc,stk,pblk,agl,ars,arc,amd,anr,ef,dsu,dsd,dr,dst,ftg,ftv,fper,fta,ipl,iid,stm,ase,asm,srs,dfl,er_json\n';
   var blob=new Blob([head+csvRows.join('')],{type:'text/csv;charset=utf-8'});
   var a=document.createElement('a');
   a.href=URL.createObjectURL(blob);
@@ -1373,34 +1780,57 @@ $('csvBtn').onclick=function(){
   document.body.appendChild(a); a.click(); document.body.removeChild(a);
   termLog('CSV: '+csvRows.length+' строк');
 };
+$('fastBtn').onclick=function(){
+  if(!window.fastRows){ cmd('FT'); termLog('запрос быстрого следа срыва'); return; }
+  var rows=window.fastRows;
+  var head='n,rpm,renc,duty_pm,i_cnt,iref_cnt\n';
+  var s='';
+  for(var k=0;k<rows.length;k++){ s+=k+','+rows[k].join(',')+'\n'; }
+  var blob=new Blob([head+s],{type:'text/csv;charset=utf-8'});
+  var a=document.createElement('a');
+  a.href=URL.createObjectURL(blob);
+  a.download='fast-'+new Date().toISOString().slice(0,19).replace(/[:T]/g,'-')+'.csv';
+  document.body.appendChild(a); a.click(); document.body.removeChild(a);
+  termLog('след срыва: '+rows.length+' строк');
+};
 $('smoothGo').onclick=function(){
-  var ss=$('ss').value, ru=$('ru').value, rd=$('rd').value, uv=$('uv').value, pz=$('pz').value;
-  if(ss) cmd('SS'+ss);
-  if(ru) cmd('RU'+ru);
-  if(rd) cmd('RD'+rd);
-  if(uv) cmd('UV'+uv);
-  if(pz) cmd('P'+pz);
+  var L=[], v, i;
+  var m=[['ss','SS','ss'],['ru','RU','ru'],['rd','RD','rd']];
+  for(i=0;i<m.length;i++){
+    v=parseInt($(m[i][0]).value,10);
+    if(!isNaN(v)) L.push({c:m[i][1]+v, want:v, get:gf(m[i][2])});
+  }
+  v=parseInt($('pz').value,10);
+  if(!isNaN(v)) L.push({c:'P'+v});        /* P в кадре нет — без сверки */
+  commit(L);
 };
 $('nc').onchange=function(){ cmd('NC'+(this.checked?1:0)); };
 
 $('adGo').onclick=function(){ var v=parseFloat($('ad').value); if(v>=0) cmd('AD'+Math.round(v*1000)); };
 
 $('advGo').onclick=function(){
-  var m=[['fr','FR'],['fd','FD'],['sl','SL'],['cp','CP'],['ci','CI'],['nt','NT'],['nm','NM'],['bt','BT']];
-  for(var i=0;i<m.length;i++){
-    var v=$(m[i][0]).value;
-    if(v!=='') cmd(m[i][1]+v);
+  var L=[], v, i;
+  var m=[['fr','FR','fr'],['fd','FD','fd'],['sl','SL','sl'],['ew','EW','ew'],['cp','CP','cikp'],
+         ['ci','CI','ciki'],['nt','NT','nt'],['nm','NM','nm'],['bt','BT','bt']];
+  for(i=0;i<m.length;i++){
+    v=parseInt($(m[i][0]).value,10);
+    if(isNaN(v)) continue;
+    /* BT 1..99 прошивка не принимает — сверять нечего */
+    if(m[i][0]==='bt' && v>0 && v<100) L.push({c:'BT'+v});
+    else L.push({c:m[i][1]+v, want:v, get:gf(m[i][2])});
   }
   /* CL и CN вводятся в амперах, а прошивка ждёт отсчёты АЦП */
   var cl=parseFloat($('clv').value), cn=parseFloat($('cnv').value);
-  if(cl>0) cmd('CL'+Math.round(cl*icnt()));
-  if(cn>0) cmd('CN'+Math.round(cn*icnt()));
+  if(cl>0){ v=Math.round(cl*icnt()); L.push({c:'CL'+v, want:v, get:gf('cls'), tol:2}); }
+  if(cn>0){ v=Math.round(cn*icnt()); L.push({c:'CN'+v, want:v, get:gf('cn'), tol:2}); }
   /* DL — предел скважности в процентах, 0 = ограничение снято */
   var dl=parseFloat($('dlv').value);
-  if(!isNaN(dl) && dl>=0) cmd('DL'+Math.round(dl));
+  if(!isNaN(dl) && dl>=0){ v=Math.round(dl); L.push({c:'DL'+v, want:v, get:gf('dl')}); }
+  commit(L);
 };
 
-$('modelGo').onclick=function(){
+if($('mt'))$('mt').addEventListener('change',function(){ cmd('MT'+this.value); });
+if($('modelGo'))$('modelGo').onclick=function(){
   var m=[['mk','MK'],['mi','MI'],['md','MD']];
   for(var i=0;i<m.length;i++){
     var v=$(m[i][0]).value;
@@ -1442,11 +1872,12 @@ $('chartInfo').textContent='1 А = '+Math.round(icnt())+' отсч.';
 seriesSet(series);
 setPause(paused);
 
-/* Период опроса: STM32 отдаёт кадры 10 Гц, поэтому 100 мс — это каждый
-   кадр без пропусков. 300 мс оставлено по умолчанию: меньше HTTP-запросов,
-   спокойнее Wi-Fi. Выбор запоминается в браузере. */
+/* Период опроса: STM32 отдаёт кадры 5 Гц (200 мс), поэтому чаще 200 мс
+   опрашивать бессмысленно — половина запросов вернёт тот же кадр и только
+   нагрузит HTTP-сервер. 300 мс по умолчанию: меньше запросов, спокойнее
+   Wi-Fi. Выбор запоминается в браузере. */
 var pollMs=parseInt(localStorage.getItem('pollMs'),10);
-if(pollMs!==100&&pollMs!==150&&pollMs!==300) pollMs=300;
+if(pollMs!==150&&pollMs!==200&&pollMs!==300) pollMs=300;
 $('pollRate').value=String(pollMs);
 var pollTimer=setInterval(poll,pollMs);
 $('pollRate').addEventListener('change',function(){
@@ -1456,6 +1887,149 @@ $('pollRate').addEventListener('change',function(){
   pollTimer=setInterval(poll,pollMs);
 });
 setInterval(info,5000);
+function modFmt(v,d){return (v===undefined||v===null||isNaN(v))?'—':Number(v).toFixed(d)}
+/* --- Блок «Модель» ---------------------------------------------------- */
+var cfgAsked=false, modDirty=false;
+function modLbl(id,out){ var r=$(id),o=$(out); if(!r||!o) return;
+  var f=function(){ o.textContent=r.value; if(id==='eiR'){ o.style.color=(Number(r.value)<300)?'#ff6b6b':''; } };
+  r.oninput=f; r.addEventListener('input',function(){ modDirty=true; }); f(); }
+modLbl('euR','euV'); modLbl('eiR','eiV'); modLbl('ukR','ukV'); modLbl('uhR','uhV'); modLbl('clR','clV');
+var hvPend=false;
+function modAsk(){ window.cfg=null; window.cfgT=0; window.cfgAsk=Date.now(); return cmd('CG'); }
+window.modFreeze=function(on){
+  ['ukR','uhR','clR','mtS','uoS','modBase','modBal','modFast','modReset'].forEach(function(id){
+    var e=$(id); if(e) e.disabled=!!on; });
+  var m=$('modMsg');
+  if(m){ if(on) m.textContent='мотор вращается: доступны только EU/EI/ED';
+         else if(/мотор вращается/.test(m.textContent)) m.textContent='—'; }
+};
+window.onCfg=function(c){
+  window.cfg=c; window.cfgT=Date.now(); window.clRaw=c.cl;
+  if(c.hv!==undefined){
+    $('hvChk').checked=!!c.hv;
+    if(hvPend){ hvPend=false;
+      $('modMsg').textContent='HV подтверждён прошивкой: '+(c.hv?'вкл':'выкл'); }
+  }
+  if(modDirty) return;
+  $('euR').value=c.eu; $('eiR').value=c.ei; $('ukR').value=c.uk; $('uhR').value=c.uh;
+  $('clR').value=(c.cl/834).toFixed(2);
+  $('edS').value=c.ed; $('mtS').value=c.mt; $('uoS').value=c.uo;
+  if(c.hv!==undefined) $('hvChk').checked=!!c.hv;
+  ['euR','eiR','ukR','uhR','clR'].forEach(function(id){ var e=$(id); if(e) e.dispatchEvent(new Event('input')); });
+  modDirty=false;
+};
+function modClCnt(){
+  var v=+$('clR').value, raw=window.clRaw;
+  if(raw!==undefined && Math.abs(v-raw/834)<0.005) return raw;
+  return Math.round(v*834);
+}
+async function modApply(){
+  var eu=+$('euR').value, ei=+$('eiR').value;
+  var uk=+$('ukR').value, uh=+$('uhR').value;
+  var cl=modClCnt();
+  var ed=$('edS').value, mt=$('mtS').value, uo=$('uoS').value;
+  var on=!!(st&&st.on);
+  if(ei<300 && !confirm('EI='+ei+' мс ниже 300: на холостых была болтанка 2800–3330 об/мин. Применить?')) return;
+  var list=['EU'+eu,'EI'+ei,'ED'+ed];
+  if(!on) list=list.concat(['UK'+uk,'UH'+uh,'CL'+cl,'MT'+mt,'UO'+uo]);
+  window.cfg=null; window.cfgT=0;
+  $('modMsg').textContent='отправляю: '+list.join(' ');
+  var sent=[], failed=null;
+  for(var i=0;i<list.length;i++){
+    var okq=await cmd(list[i]);
+    if(!okq){ failed=list[i]; break; }
+    sent.push(list[i]);
+    await new Promise(function(r){setTimeout(r,60)});
+  }
+  if(failed){ $('modMsg').textContent='частично: '+sent.join(' ')+' · не принято '+failed; return; }
+  modDirty=false;
+  var okc=await modAsk();
+  $('modMsg').textContent=okc?'отправлено — читаю подтверждение…':'нет связи: CG не ушёл';
+  setTimeout(modVerify,800);
+}
+function modVerify(){
+  var c=window.cfg;
+  if(!c || !window.cfgAsk || (window.cfgT||0)<=window.cfgAsk){
+    $('modMsg').textContent='нет свежего кадра cfg — не подтверждено'; return; }
+  var bad=[];
+  if(c.eu!==+$('euR').value) bad.push('EU');
+  if(c.ei!==+$('eiR').value) bad.push('EI');
+  if(c.uk!==+$('ukR').value) bad.push('UK');
+  if(c.uh!==+$('uhR').value) bad.push('UH');
+  if(c.cl!==modClCnt()) bad.push('CL');
+  if(String(c.ed)!==$('edS').value) bad.push('ED');
+  if(String(c.mt)!==$('mtS').value) bad.push('MT');
+  if(String(c.uo)!==$('uoS').value) bad.push('UO');
+  $('modMsg').textContent = bad.length ? ('не подтверждено: '+bad.join(', ')+' — повторите') : 'подтверждено прошивкой';
+}
+function modProf(eu,ei,ed){ $('euR').value=eu; $('eiR').value=ei; $('edS').value=ed;
+  $('euR').dispatchEvent(new Event('input')); $('eiR').dispatchEvent(new Event('input'));
+  modDirty=true;
+  $('modMsg').textContent='профиль применён к ползункам — нажмите «Применить»'; }
+/* В SP0 активен только CL — кнопку «Применить» направляем на отправку CL,
+   а не на modApply (тот слал мёртвые EU/EI/UK/UH/ED/MT/UO). */
+$('modGo').onclick=async function(){
+  var cl=modClCnt();
+  if(st&&st.on){ $('modMsg').textContent='мотор вращается: CL менять нельзя'; return; }
+  $('modMsg').textContent='отправляю: CL'+cl;
+  var ok=await cmd('CL'+cl);
+  $('modMsg').textContent=ok?'CL отправлено':'CL: нет связи';
+};
+$('modBase').onclick=function(){ modProf(355,355,'1'); };
+$('modBal').onclick=function(){ modProf(300,300,'0'); };
+$('modFast').onclick=function(){ if(confirm('250/250/ED1 ускоряет реакцию и может вызвать болтанку. Заполнить ползунки?')) modProf(250,250,'1'); };
+$('modReset').onclick=function(){ modProf(355,355,'1'); $('ukR').value=1480; $('uhR').value=600; $('clR').value=2.40; $('mtS').value='0'; $('uoS').value='1';
+  ['euR','eiR','ukR','uhR','clR'].forEach(function(id){ var e=$(id); if(e) e.dispatchEvent(new Event('input')); }); modDirty=true; };
+/* HV1/HV0 и CG в облегчённой SP0-прошивке не поддерживаются — обработчик
+   hvChk и автоотправку HV1/CG при загрузке убрали (плюс больше не сохраняем
+   ключ 'hv' в localStorage), чтобы панель не слала неподдерживаемые команды. */
+var huntDirty=false, huntSavePending=false;
+function huntAsk(){ window.hg=null; return cmd('HG'); }
+window.onHg=function(j){
+  var a=j.hg||[];
+  if(!huntDirty){
+    for(var i=0;i<21;i++){ var e=$('h'+i); if(e&&a[i]!==undefined) e.value=a[i]; }
+  }
+  if($('h21')&&a[21]!==undefined) $('h21').checked=!!a[21];
+  if(huntSavePending){
+    huntSavePending=false;
+    $('huntMsg').textContent=j.save?('сохранено · CRC '+j.crc):'сохранение отклонено';
+  } else if(!huntDirty){
+    $('huntMsg').textContent='профиль из прошивки';
+  }
+};
+for(var hi=0;hi<=21;hi++){
+  (function(id){ var he=$(id); if(he){ he.addEventListener('input',function(){ huntDirty=true; }); } })('h'+hi);
+}
+$('huntGet').onclick=function(){ huntDirty=false; huntAsk(); $('huntMsg').textContent='читаю профиль…'; };
+$('huntApply').onclick=async function(){
+  var list=[];
+  for(var i=0;i<21;i++){ var e=$('h'+i); if(e) list.push('HS'+i+','+parseInt(e.value,10)); }
+  list.push($('h21').checked?'HV1':'HV0');
+  for(var k=0;k<list.length;k++){
+    var ok=await cmd(list[k]);
+    if(!ok){ $('huntMsg').textContent='не отправлено: '+list[k]; return; }
+    await new Promise(function(r){setTimeout(r,40)});
+  }
+  huntDirty=false;
+  $('huntMsg').textContent='отправлено — читаю подтверждение';
+  setTimeout(huntAsk,300);
+};
+$('huntSave').onclick=async function(){
+  huntSavePending=true;
+  var ok=await cmd('w');
+  if(!ok){ huntSavePending=false; $('huntMsg').textContent='сохранение не принято'; return; }
+  $('huntMsg').textContent='сохраняю Flash…';
+  setTimeout(huntAsk,700);
+};
+$('huntReset').onclick=async function(){
+  var ok=await cmd('HD');
+  if(!ok){ $('huntMsg').textContent='сброс не принят'; return; }
+  huntSavePending=true; huntDirty=false;
+  $('huntMsg').textContent='сбрасываю профиль…';
+  setTimeout(huntAsk,800);
+};
+
 poll(); info(); drawAll();
 window.addEventListener('resize',drawAll);
 </script>
@@ -1514,9 +2088,17 @@ static void bridgeFeed(const uint8_t *p, size_t n)
 static void publishFrame()
 {
   fbuf[flen] = '\0';
+  uint32_t now = millis();
+  /* Максимальный разрыв между принятыми кадрами: по нему видно, рвётся ли
+     линия. Показывается в /api/info как gap, мс. */
+  if (lastFrameMs != 0u)
+  {
+    uint32_t g = now - lastFrameMs;
+    if (g > frameGapMax) frameGapMax = g;
+  }
   memcpy(lastFrame, fbuf, (size_t)flen + 1u);
   lastLen     = flen;
-  lastFrameMs = millis();
+  lastFrameMs = now;
   framesOk++;
   fpsCount++;
 }
@@ -1527,9 +2109,17 @@ static void frameFeed(const uint8_t *p, size_t n)
   {
     char c = (char)p[i];
 
+    /* Кадр «завис»: в потоке потерялся байт-закрывашка, и разбор копит
+       следующие кадры в один — панель замирает на секунды. Живой кадр
+       приходит за ~50 мс, поэтому 400 мс — верный признак брака. */
+    if (depth != 0 && (millis() - frameStartMs) > 400u)
+    {
+      depth = 0; flen = 0; framesBad++;
+    }
+
     if (depth == 0)
     {
-      if (c == '{') { fbuf[0] = c; flen = 1; depth = 1; }
+      if (c == '{') { fbuf[0] = c; flen = 1; depth = 1; frameStartMs = millis(); }
       continue;
     }
 
@@ -1569,6 +2159,18 @@ static void frameFeed(const uint8_t *p, size_t n)
           calLen = flen;
           calMs  = millis();
         }
+        /* ER отдаёт {"er":[...],"ef":...} — дамп умного ресинка (docs/15):
+           мимо телеметрии, чтобы не терять кадр опроса; храним для /api/er. */
+        else if (flen > 6 && strncmp(fbuf, "{\"er\":", 6) == 0)
+        {
+          if (flen < (uint16_t)sizeof(erFrame))
+          {
+            memcpy(erFrame, fbuf, (size_t)flen + 1u);
+            erLen = flen;
+            erMs  = millis();
+            erSeq++;
+          }
+        }
         else publishFrame();
       }
     }
@@ -1602,7 +2204,7 @@ static bool cmdAllowed(const String &c)
   const char *s = c.c_str();
   size_t n = c.length();
 
-  if (n < 1 || n > 40) return false;
+  if (n < 1 || n > 128) return false;
   for (size_t i = 0; i < n; i++)
     if (s[i] < 0x21 || s[i] > 0x7e) return false;   /* без пробелов и управляющих */
 
@@ -1611,15 +2213,15 @@ static bool cmdAllowed(const String &c)
             s[0] == 'r' || s[0] == 's' || s[0] == 'w' ||
             (s[0] >= '0' && s[0] <= '3'));
 
-  static const char *WORD[] = { "ON", "OF", "HB", "RP", "PG", "RS", "ZD", "ZR", "CF", "EL", "AT", "AX", "AR", "AS" };
+  static const char *WORD[] = { "ON", "OF", "HB", "RP", "PG", "RS", "ZD", "ZR", "ZP", "CF", "EL", "ER", "FT" };
   for (size_t i = 0; i < sizeof(WORD) / sizeof(WORD[0]); i++)
     if (c == WORD[i]) return true;
 
   static const char *NUM[] = {
-    "KP", "KI", "KD", "SS", "RU", "RD", "UV", "RV", "RL", "RH",
-    "TE", "ME", "HW", "AD", "EW", "TL", "BT", "OL", "UL", "SP", "NC", "NT", "NM", "OP", "OT", "TQ", "TC", "TB", "TZ",
+    "KP", "KI", "KD", "SS", "RU", "RD", "RV", "RL", "RH",
+    "TE", "ME", "HW", "EP", "EF", "AD", "EW", "TL", "BT", "OL", "UL", "NC", "NT", "NM", "OP", "OT", "TQ", "TC", "TB", "TZ",
     "TR", "TM", "TF", "TS", "CP", "CI", "CL", "CN", "DL", "FR", "FD", "SL",
-    "WE", "P", "MK", "MI", "MD", "MF", "MR", "MQ", "MT"
+    "WE", "EA", "AZ", "AS", "DR", "DS", "DT", "DF", "DP", "P"
   };
   for (size_t i = 0; i < sizeof(NUM) / sizeof(NUM[0]); i++)
   {
@@ -1628,7 +2230,7 @@ static bool cmdAllowed(const String &c)
   }
 
   /* Z<n>P/I/D/R<значение> — таблица зон */
-  if (n >= 4 && s[0] == 'Z' && s[1] >= '0' && s[1] <= '5' &&
+  if (n >= 4 && s[0] == 'Z' && s[1] >= '0' && s[1] <= '7' &&
       (s[2] == 'P' || s[2] == 'I' || s[2] == 'D' || s[2] == 'R') &&
       digitsOnly(s + 3, n - 3))
     return true;
@@ -1644,6 +2246,13 @@ static uint8_t chunk[256];
 
 static void uartPump()
 {
+  /* Таймаут кадра проверяем и здесь: если loop() подвис, а в буфере лежит
+     недобранный кадр, его надо бросить до чтения, иначе он «съест» новый. */
+  if (depth != 0 && (millis() - frameStartMs) > 400u)
+  {
+    depth = 0; flen = 0; framesBad++;
+  }
+
   int avail = Serial.available();
 
   while (avail > 0)
@@ -1654,6 +2263,7 @@ static void uartPump()
 
     bridgeFeed(chunk, got);
     frameFeed(chunk, got);
+    bytesRx += got;
 
     avail = Serial.available();
   }
@@ -1763,64 +2373,6 @@ static void keepAlive()
  *  HTTP
  * ========================================================================== */
 
-static const char PAGE_CAL[] PROGMEM = R"HTML(<!DOCTYPE html>
-<html lang="ru"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Автонастройка</title>
-<style>
-:root{--bg:#10151c;--fg:#e8eef6;--dim:#7d8aa0;--ok:#22c55e;--bad:#ef4444;--pri:#2563eb}
-*{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--fg);font:20px/1.3 system-ui,Segoe UI,Roboto,sans-serif;padding:12px}
-h1{font-size:22px;margin:4px 0 12px;color:var(--dim);letter-spacing:2px}
-.big{font-size:72px;font-weight:700;line-height:1}
-.big .t{color:var(--dim);font-size:44px}
-.sub{font-size:24px;color:var(--dim);margin:6px 0 14px}
-.row{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0}
-button{flex:1 1 auto;min-width:96px;padding:14px 10px;font-size:20px;border-radius:12px;border:1px solid #2a3444;background:#1a2230;color:var(--fg);font-weight:600}
-button.green{background:var(--ok);color:#06210f;border-color:var(--ok)}
-button.red{background:var(--bad);color:#2a0505;border-color:var(--bad)}
-button.pri{background:var(--pri);color:#fff;border-color:var(--pri)}
-#msg{font-size:22px;min-height:26px;color:var(--dim)}
-pre{white-space:pre-wrap;word-break:break-all;font-size:13px;color:var(--dim);background:#0b0f15;padding:8px;border-radius:8px;max-height:160px;overflow:auto}
-</style></head><body>
-<h1>АВТОНАСТРОЙКА</h1>
-<div class="big"><span id="cur">—</span> <span class="t">/</span> <span id="tgt">—</span> <span class="t">А</span></div>
-<div class="sub"><span id="st">ВЫКЛ</span> · точка <span id="pt">—</span> · цель <span id="tgtma">—</span> мА · <span id="why"></span> <span id="pass"></span> <span id="sok"></span> · trip <span id="trip">0</span></div>
-<div class="row">
-<button data-c="UL1">РАЗБЛОК</button><button data-c="ON" class="pri">ПУСК</button><button data-c="OF" class="red">СТОП</button>
-</div>
-<div class="row"><button data-c="TQ0">ТЯГА ВЫКЛ</button><button data-c="SP0">ЭНКОДЕР</button><button data-c="RS">СБРОС RS</button></div>
-<div class="sub">задано <span id="set">0</span> об/мин · факт <span id="rpm">0</span></div>
-<div class="row">
-<button data-rv="800">800</button><button data-rv="1000">1000</button><button data-rv="1500">1500</button><button data-rv="2000">2000</button><button data-rv="3000">3000</button><button data-rv="6000">6000</button>
-</div>
-<div class="row"><button id="at" class="green">СТАРТ AT</button><button id="ax" class="red">СТОП AX</button></div>
-<div class="row"><button id="ar">ОТЧЁТ AR</button><button id="as" class="pri">СОХРАНИТЬ AS</button></div>
-<div id="msg"></div>
-<div class="row"><button id="log">ЗАПИСЬ CSV</button><button id="dl">СКАЧАТЬ</button></div>
-<pre id="rep">—</pre>
-<script>
-var IC=834, st=null, rows=[], logOn=false;
-function $(id){return document.getElementById(id)}
-function fmt(v,d){return (v===undefined||v===null||isNaN(v))?'—':Number(v).toFixed(d)}
-var ST={0:'ВЫКЛ',1:'ПРОВЕРКА',2:'ЖДУ ТОК',3:'СБОР',4:'РАСЧЁТ',5:'КОНТРОЛЬ',6:'ГОТОВО',7:'ОШИБКА'};
-var WHY={1:'авария',2:'режим',3:'таймаут',4:'расчёт',5:'контроль',6:'старт',7:'не режим 0',8:'смена защит',9:'защиты выкл',10:'смена CL/UV'};
-async function cmd(c){try{var r=await fetch('/api/cmd?c='+encodeURIComponent(c),{cache:'no-store'});return r.ok;}catch(e){return false;}}
-var bs=document.querySelectorAll('button[data-c]');
-for(var i=0;i<bs.length;i++){bs[i].onclick=function(){cmd(this.getAttribute('data-c'))}}
-var br=document.querySelectorAll('button[data-rv]');
-for(var k=0;k<br.length;k++){br[k].onclick=function(){cmd('RV'+this.getAttribute('data-rv'))}}
-$('at').onclick=async function(){ $('msg').textContent='AT…'; var ok=await cmd('AT'); $('msg').textContent=ok?'AT отправлен':'AT: нет связи'; };
-$('ax').onclick=async function(){ await cmd('AX'); $('msg').textContent='AX отправлен'; };
-$('ar').onclick=async function(){ $('msg').textContent='AR…'; if(!(await cmd('AR'))){$('msg').textContent='AR: нет связи';return;} var t0=Date.now(); while(Date.now()-t0<3000){ await new Promise(function(r){setTimeout(r,150)}); try{ var rc=await fetch('/api/cal',{cache:'no-store'}); var ag=Number(rc.headers.get('X-Cal-Age')); var tx=await rc.text(); if(rc.ok && tx!=='{}' && tx.length>2 && Number.isFinite(ag) && ag<=3000){ $('rep').textContent=tx; $('msg').textContent='отчёт получен'; return; } }catch(e){} } $('msg').textContent='нет свежего отчёта'; };
-$('as').onclick=async function(){ if(st && st.on){ $('msg').textContent='AS: сначала остановите мотор'; return; } await cmd('AS'); $('msg').textContent='AS отправлен, ждём…'; setTimeout(function(){ $('msg').textContent=(st&&st.sok)?'AS: сохранено во FLASH':'AS: не сохранилось'; },1500); };
-$('log').onclick=function(){ logOn=!logOn; this.textContent=logOn?'СТОП ЗАПИСИ':'ЗАПИСЬ CSV'; $('msg').textContent=logOn?'запись начата':'запись остановлена'; };
-$('dl').onclick=function(){ var head='t,rpm,cur_a,target_a,cal,pt,pass,why,sok,trip\n'; var blob=new Blob([head+rows.join('\n')+'\n'],{type:'text/csv;charset=utf-8'}); var a=document.createElement('a'); a.href=URL.createObjectURL(blob); a.download='cal-'+new Date().toISOString().slice(0,19).replace(/[:T]/g,'-')+'.csv'; a.click(); };
-async function tick(){ try{ var r=await fetch('/api/data',{cache:'no-store'}); var j=await r.json(); if(j && j.rpm!==undefined){ st=j; var I=(j.cur||0)/IC, T=(j.cali||0)/1000; $('cur').textContent=fmt(I,2); $('tgt').textContent=fmt(T,2); $('tgtma').textContent=(j.cali!==undefined?j.cali:'—'); $('set').textContent=fmt(j.rpm_set,0); $('rpm').textContent=fmt(j.rpm,0); $('st').textContent=ST[j.cal]||j.cal; $('pt').textContent=(j.calpt!==undefined?j.calpt:'—'); $('why').textContent=j.calwhy?('why: '+(WHY[j.calwhy]||j.calwhy)):''; $('pass').textContent=j.calpass?'PASS':''; $('sok').textContent=j.sok?'FLASH OK':''; $('trip').textContent=j.trip||0; if(logOn && rows.length<100000){ rows.push([(Date.now()/1000).toFixed(2), j.rpm, I.toFixed(3), T.toFixed(3), j.cal, j.calpt, j.calpass, j.calwhy, j.sok, j.trip].join(',')); } } }catch(e){} setTimeout(tick,200); }
-tick();
-</script>
-</body></html>)HTML";
-
 static void handleRoot()
 {
   web.sendHeader("Cache-Control", "no-store, must-revalidate");
@@ -1834,15 +2386,31 @@ static void handleFull()
   web.send_P(200, "text/html", PAGE);
 }
 
-static void handleCalPage()
-{
-  web.sendHeader("Cache-Control", "no-store, must-revalidate");
-  web.send_P(200, "text/html", PAGE_CAL);
-}
+/* Диагностика отдачи /api/data (ревью Copilot по docs/84): сколько
+   времени занял sendContent (мкс), длина, счётчик медленных отправок
+   (>100 мс) и последние значения; hcMaxUs — максимальное время одного
+   вызова web.handleClient() в loop(). */
+static uint32_t sendUs = 0, sendMaxUs = 0, sendSlow = 0, sendLast = 0, sendLen = 0;
+static uint32_t sendBytes = 0;   /* фактически записано байт в последней отдаче */
+static uint32_t sendRid = 0;     /* rid последнего /api/data (0 — не передан)   */
+static uint32_t sendShort = 0;   /* отдач, где записано меньше lastLen          */
+static uint32_t sendHdrUs = 0, sendHdrMaxUs = 0;     /* время web.send() заголовков */
+static uint32_t sendTotalUs = 0, sendTotalMaxUs = 0; /* всё время handler /api/data */
+/* Последняя медленная (>100 мс) отправка: rid, время, байты, длина, когда.    */
+static uint32_t slowRid = 0, slowUs = 0, slowBytes = 0, slowLen = 0, slowAtMs = 0;
+static uint32_t hcMaxUs = 0;
 
 static void handleData()
 {
+  httpReq++;
   lastPollMs = millis();
+  uint32_t ridT0 = micros();              /* всё время handler для sendTotalUs */
+  uint32_t rid = 0u;                      /* rid приходит с каждым fetch (2.99) */
+  if (web.hasArg("rid"))
+  {
+    int r = web.arg("rid").toInt();
+    if (r > 0) rid = (uint32_t)r;
+  }
 
   web.sendHeader("Cache-Control", "no-store");
   web.sendHeader("Access-Control-Allow-Origin", "*");
@@ -1863,7 +2431,50 @@ static void handleData()
 
   web.sendHeader("X-Stm", frameFresh() ? "ok" : "stale");
   web.sendHeader("X-Frame-Age", String(ageMs));
-  web.send(200, "application/json", lastFrame);
+  /* Отдаём кадр без копии в String: send(..., lastFrame) неявно создавал
+     String на 1.2 КБ каждые 200–300 мс и фрагментировал кучу. */
+  uint32_t tHdr = micros();
+  web.setContentLength(lastLen);
+  web.send(200, "application/json", "");
+  sendHdrUs = micros() - tHdr;
+  if (sendHdrUs > sendHdrMaxUs) sendHdrMaxUs = sendHdrUs;
+  /* 2.99: вместо sendContent — собственная запись кусками, чтобы знать,
+     сколько байт реально записано (short write) и привязать отдачу к rid.
+     Таймаут по умолчанию тот же (WiFiClient._timeout = 1000 мс); это не
+     «неблокирующий» вариант, только измерение. */
+  WiFiClient& cl = web.client();
+  uint32_t tS = micros();
+  uint16_t sent = 0;
+  if (web.method() == HTTP_HEAD)
+  {
+    sent = lastLen;                       /* как sendContent: тело не шлём */
+  }
+  else
+  {
+    while (sent < lastLen)
+    {
+      size_t n = cl.write(reinterpret_cast<const uint8_t*>(lastFrame) + sent,
+                          (size_t)(lastLen - sent));
+      if (n == 0u) break;
+      sent += (uint16_t)n;
+      if (sent < lastLen) yield();
+    }
+  }
+  sendUs = micros() - tS;
+  sendTotalUs = micros() - ridT0;
+  sendBytes = sent;
+  sendRid = rid;
+  sendLen = lastLen;
+  if (sendUs > sendMaxUs) sendMaxUs = sendUs;
+  if (sendTotalUs > sendTotalMaxUs) sendTotalMaxUs = sendTotalUs;
+  if (sendUs > 100000u)
+  {
+    sendSlow++;
+    slowRid = rid; slowUs = sendUs; slowBytes = sent; slowLen = lastLen;
+    slowAtMs = millis();
+  }
+  if (sent != lastLen) { sendShort++; cl.stop(); }
+  sendLast = sendUs;
 }
 
 static void handleZones()
@@ -1894,6 +2505,20 @@ static void handleTlog()
   web.send(200, "application/json", tlogFrame);
 }
 
+/* ER-дамп: последний кадр {"er":[...],"ef":...} от STM32. X-Er-Seq растёт
+   при каждом новом ER, чтобы браузер не принял старый кадр за ответ на
+   только что отправленную команду. */
+static void handleEr()
+{
+  web.sendHeader("Cache-Control", "no-store");
+  web.sendHeader("Access-Control-Allow-Origin", "*");
+  web.sendHeader("Access-Control-Expose-Headers", "X-Er-Age, X-Er-Seq");
+  web.sendHeader("X-Er-Age", String(erMs ? (millis() - erMs) : 0u));
+  web.sendHeader("X-Er-Seq", String(erSeq));
+  if (erLen == 0) { web.send(200, "application/json", "{}"); return; }
+  web.send(200, "application/json", erFrame);
+}
+
 static void handleCmd()
 {
   lastPollMs = millis();
@@ -1913,7 +2538,7 @@ static void handleCmd()
     return;
   }
 
-  if (c == "AR") { calLen = 0; calMs = 0; }   /* ждём новый отчёт, старый не показываем */
+  if (c == "AR" || c == "MD" || c == "MX") { calLen = 0; calMs = 0; }   /* ждём новый отчёт, старый не показываем */
   linkSend(c);
 
   snprintf(cmdLog[cmdLogPos], sizeof(cmdLog[0]), "%s", c.c_str());
@@ -1950,6 +2575,10 @@ static void handleInfo()
   j += "\",";
   j += "\"sta\":";
   j += (WiFi.status() == WL_CONNECTED) ? 1 : 0;
+  j += ",\"stacode\":";
+  j += (int)WiFi.status();
+  j += ",\"statry\":";
+  j += staAttempts;
   j += ",\"rssi\":";
   j += (WiFi.status() == WL_CONNECTED) ? WiFi.RSSI() : 0;
   j += ",\"clients\":";
@@ -1968,7 +2597,39 @@ static void handleInfo()
   j += cmdsSent;
   j += ",\"fps\":";
   j += fpsVal;
-  j += ",\"up\":";
+  j += ",\"gap\":";
+  j += frameGapMax;
+  frameGapNow = (lastFrameMs != 0u) ? (millis() - lastFrameMs) : 0u;
+  j += ",\"gapNow\":";
+  j += frameGapNow;
+  j += ",\"brx\":";
+  j += bytesRx;
+  j += ",\"hreq\":";
+  j += httpReq;
+  j += ",\"sendUs\":";   j += sendUs;
+  j += ",\"sendMaxUs\":"; j += sendMaxUs;
+  j += ",\"sendHdrUs\":"; j += sendHdrUs;
+  j += ",\"sendHdrMaxUs\":"; j += sendHdrMaxUs;
+  j += ",\"sendTotalUs\":"; j += sendTotalUs;
+  j += ",\"sendTotalMaxUs\":"; j += sendTotalMaxUs;
+  j += ",\"sendSlow\":"; j += sendSlow;
+  j += ",\"sendLast\":"; j += sendLast;
+  j += ",\"sendLen\":";  j += sendLen;
+  j += ",\"sendBytes\":"; j += sendBytes;
+  j += ",\"sendRid\":";   j += sendRid;
+  j += ",\"sendShort\":"; j += sendShort;
+  j += ",\"slowRid\":";   j += slowRid;
+  j += ",\"slowUs\":";    j += slowUs;
+  j += ",\"slowBytes\":"; j += slowBytes;
+  j += ",\"slowLen\":";   j += slowLen;
+  j += ",\"slowAgo\":";   j += (slowAtMs ? (millis() - slowAtMs) : 0u);
+  j += ",\"hcMax\":";    j += (hcMaxUs + 500u) / 1000u;
+  j += ",\"chan\":";     j += (uint8_t)WiFi.channel();
+  j += ",\"apchan\":";   j += (uint8_t)AP_CH;
+  j += ",\"rst\":\"";
+  j += ESP.getResetReason();
+  j += "\",";
+  j += "\"up\":";
   j += millis() / 1000u;
   j += ",\"cl\":\"";
   for (int i = 0; i < 6; i++)
@@ -2017,6 +2678,10 @@ void setup()
   /* Буфер приёма задаётся ДО begin: по умолчанию 256 байт, на 460800 это 5 мс. */
   Serial.setRxBufferSize(RX_BUFFER_SIZE);
   Serial.begin(LINK_BAUD);
+  /* readBytes() по умолчанию ждёт до 1000 мс, если запрошено больше байт,
+     чем пришло. При гонке с прерыванием UART это подвешивает loop() на
+     секунду. 5 мс достаточно: кадр идёт 52 мс, байты приходят пачками. */
+  Serial.setTimeout(5);
   Serial.swap();                 /* UART0 -> GPIO13 (RX) / GPIO15 (TX) */
   Serial.setDebugOutput(false);  /* чтобы отладочный вывод не ушёл в STM32 */
 
@@ -2032,7 +2697,7 @@ void setup()
        блокирующий while(WiFi.status()!=WL_CONNECTED) здесь недопустим — на
        460800 UART переполнится за время ожидания. */
     WiFi.mode(WIFI_AP_STA);
-    WiFi.softAP(AP_SSID, AP_PASS, 1, false, 4);
+    WiFi.softAP(AP_SSID, AP_PASS, AP_CH, false, 4);
     if (STA_IP[0] != '0')
     {
       IPAddress ip, gw, mask;
@@ -2041,22 +2706,23 @@ void setup()
       mask.fromString(STA_MASK);
       WiFi.config(ip, gw, mask);
     }
+    staAttempts++;
     WiFi.begin(STA_SSID, STA_PASS);
   }
   else
   {
     WiFi.mode(WIFI_AP);
-    WiFi.softAP(AP_SSID, AP_PASS, 1, false, 4);
+    WiFi.softAP(AP_SSID, AP_PASS, AP_CH, false, 4);
   }
 
   web.on("/", handleRoot);
   web.on("/full", handleFull);
-  web.on("/cal", handleCalPage);
   web.on("/api/data", handleData);
   web.on("/api/cmd", handleCmd);
   web.on("/api/info", handleInfo);
   web.on("/api/zones", handleZones);
   web.on("/api/tlog", handleTlog);
+  web.on("/api/er", handleEr);
   web.on("/api/cal", handleCal);
   web.on("/favicon.ico", handleFavicon);
   web.begin();
@@ -2099,6 +2765,7 @@ static void wifiTick()
   if ((now - lastTry) > 10000u)
   {
     lastTry = now;
+    staAttempts++;
     WiFi.begin(STA_SSID, STA_PASS);
   }
 }
@@ -2107,7 +2774,10 @@ void loop()
 {
   uartPump();        /* UART первым: на 460800 каждая миллисекунда дорога */
 
+  uint32_t hcT0 = micros();
   web.handleClient();
+  uint32_t hcDt = micros() - hcT0;
+  if (hcDt > hcMaxUs) hcMaxUs = hcDt;
 
   uartPump();
   bridgeAccept();
