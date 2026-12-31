@@ -4,6 +4,7 @@ Release/
 *.o
 *.d
 *.su
+!docs/build-reports/*.su
 *.elf
 *.bin
 *.hex
